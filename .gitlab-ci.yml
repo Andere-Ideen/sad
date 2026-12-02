@@ -1,0 +1,18 @@
+# The same two checks as .github/workflows/check.yml, for GitLab.
+
+build:
+  image: python:3.12
+  script:
+    - pip install pyyaml
+    # every system builds, the starter too
+    - cp tool/starter.sad.yaml /tmp/starter.sad.yaml && python3 tool/sad.py build /tmp/starter.sad.yaml
+    - for f in $(git ls-files '*.sad.yaml' | grep -v '^tool/'); do python3 tool/sad.py build "$f"; done
+    # the built pages are up to date
+    - git diff --exit-code -- '*.sad.html'
+
+reuse:
+  image:
+    name: fsfe/reuse:latest
+    entrypoint: [""]
+  script:
+    - reuse lint
