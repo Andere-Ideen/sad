@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kubelet architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* sad-render: generic renderer for *.sad.yaml. No facts live in this file. */
+:root {
+  --bg:#f4f7f7; --surface:#fff; --fg:#16242a; --mute:#56676e; --line:#d6e0e2; --soft:#e8f0f2;
+  --brand:#1d4e5f; --brand-ink:#fff; --accent:#1d4e5f; --red:#c8102e; --red-soft:#fbe6ea;
+  --ok:#2f7a4b; --ok-soft:#e3f2e8; --warn:#8a5a00; --warn-soft:#fbf0d9; --wire:#b9c7cb; --hi:#1d4e5f;
+  --new:#6b46c1; --band:#eef3f4;
+  --font:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#0e1518; --surface:#152126; --fg:#e4edef; --mute:#97a9af; --line:#27383e; --soft:#1a2b31;
+  --brand:#13323d; --brand-ink:#f1f7f8; --accent:#8fd0e0; --red:#ff7a8c; --red-soft:#3b1b22;
+  --ok:#7fcf98; --ok-soft:#17301f; --warn:#e6b65c; --warn-soft:#33270f; --wire:#34474e; --hi:#a9dfec;
+  --new:#b9a2f3; --band:#121d21; color-scheme:dark; } }
+* { box-sizing:border-box; }
+body { background:var(--bg); color:var(--fg); font:15px/1.6 var(--font); margin:0; }
+a { color:var(--accent); text-underline-offset:.18em; }
+code { font-family:var(--mono); font-size:.88em; background:var(--soft); padding:1px 5px; border-radius:4px; overflow-wrap:anywhere; }
+h1,h2,h3 { text-wrap:balance; letter-spacing:-.015em; }
+h2 { font-size:26px; line-height:1.2; margin:0 0 8px; }
+h3 { font-size:18px; margin:28px 0 8px; }
+p { margin:0 0 12px; max-width:72ch; }
+.wrap { max-width:1320px; margin:0 auto; padding-left:max(16px,env(safe-area-inset-left,0px)); padding-right:max(16px,env(safe-area-inset-right,0px)); }
+:focus-visible { outline:3px solid var(--red); outline-offset:2px; border-radius:4px; }
+.hero { background:var(--brand); color:var(--brand-ink); }
+.hero .wrap { padding-block:36px 30px; }
+.hero h1 { font-size:clamp(28px,4vw,42px); line-height:1.1; margin:0 0 12px; }
+.hero p { color:color-mix(in srgb,var(--brand-ink) 82%,transparent); max-width:70ch; }
+.facts { display:flex; flex-wrap:wrap; gap:8px 10px; margin-top:16px; padding:0; list-style:none; }
+.facts li { border:1px solid color-mix(in srgb,var(--brand-ink) 35%,transparent); border-radius:999px; padding:4px 12px; font-size:13px; }
+.facts code { background:transparent; color:inherit; }
+nav.jump { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:18px; font-size:14px; }
+nav.jump a { color:var(--brand-ink); font-weight:600; }
+section { padding-block:40px 8px; }
+.lead { color:var(--mute); max-width:80ch; }
+.controls { margin:16px 0 12px; }
+.lbl-up { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); display:block; margin-bottom:6px; }
+.seg { display:flex; flex-wrap:wrap; gap:6px; }
+.seg button,.btn { font:500 13.5px/1 var(--font); border:1px solid var(--line); background:var(--surface); color:var(--fg); padding:8px 12px; border-radius:8px; cursor:pointer; }
+.seg button:hover,.btn:hover { border-color:var(--accent); }
+.seg button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+.mapbox { background:var(--surface); border:1px solid var(--line); border-radius:12px; overflow-x:auto; }
+svg#mapsvg { display:block; width:100%; min-width:1060px; height:auto; font-family:var(--font); }
+.legend { display:flex; flex-wrap:wrap; gap:6px 20px; font-size:13px; color:var(--mute); margin:10px 2px 0; }
+.legend i { display:inline-block; width:30px; height:0; border-top:2px solid var(--hi); vertical-align:middle; margin-right:6px; }
+.legend i.via { border-top-style:dashed; } .legend i.files { border-top-style:dotted; }
+.legend i.pub { border-color:var(--red); } .legend i.planned { border-color:var(--new); }
+.legend i.off { border-color:var(--wire); border-top-style:dotted; }
+.legend .sw { display:inline-block; width:14px; height:14px; border-radius:4px; border:2px solid; vertical-align:-2px; margin-right:6px; }
+.legend.owners { color:var(--fg); margin-top:12px; }
+.band { fill:var(--band); }
+.bandtitle { fill:var(--mute); font-size:11.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+.node rect.box { fill:var(--surface); stroke-width:1.6; }
+.node text.t { fill:var(--fg); font-size:13px; font-weight:600; }
+.node text.s { fill:var(--mute); font-size:11px; }
+.node { cursor:pointer; transition:opacity .15s; }
+.node:focus { outline:none; }
+.node:focus-visible rect.box,.node.sel rect.box { stroke-width:3; }
+.node.dim { opacity:.28; }
+.node.st-off rect.box,.node.st-optional rect.box { stroke-dasharray:3 3; }
+.pill rect { fill:var(--red-soft); stroke:var(--red); stroke-width:1; }
+.pill text { fill:var(--red); font-size:10px; font-family:var(--mono); font-weight:500; }
+.grp { fill:none; stroke:var(--mute); stroke-dasharray:5 4; stroke-width:1.2; }
+.note { fill:var(--mute); font-size:11px; }
+.wire { fill:none; stroke:var(--wire); stroke-width:1.3; transition:opacity .15s; }
+.wire.via { stroke-dasharray:6 4; } .wire.files { stroke-dasharray:2 3; } .wire.hairpin { stroke-dasharray:8 3 2 3; } .wire.off { stroke-dasharray:2 4; }
+.wire.dim { opacity:.15; }
+.wire.hi { stroke:var(--hi); stroke-width:2.2; } .wire.hi.pub { stroke:var(--red); } .wire.hi.planned { stroke:var(--new); } .wire.hi.off { stroke:var(--mute); }
+.wire.cur { stroke-width:3.6; }
+.hit { fill:none; stroke:transparent; stroke-width:12; pointer-events:stroke; }
+.mk-base { fill:var(--wire); } .mk-hi { fill:var(--hi); } .mk-pub { fill:var(--red); } .mk-planned { fill:var(--new); } .mk-off { fill:var(--mute); }
+.lbl text { font-size:10.5px; font-family:var(--mono); fill:var(--fg); paint-order:stroke; stroke:var(--surface); stroke-width:4px; stroke-linejoin:round; }
+.badge circle { fill:var(--hi); } .badge.pub circle { fill:var(--red); } .badge.planned circle { fill:var(--new); }
+.badge text { fill:var(--surface); font-size:10.5px; font-weight:700; text-anchor:middle; dominant-baseline:central; }
+.panel { margin-top:14px; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px 20px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr); gap:8px 32px; }
+.panel h3 { margin:0 0 6px; font-size:20px; }
+.kind { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+.panel dl { margin:8px 0 0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; font-size:13.5px; }
+.panel dt { color:var(--mute); } .panel dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.links h4 { margin:0 0 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+.links ul { list-style:none; margin:0 0 14px; padding:0; }
+.links li { padding:7px 0; border-top:1px solid var(--line); font-size:13.5px; }
+.links li:first-child { border-top:0; }
+button.go { font:600 13.5px var(--font); color:var(--accent); background:none; border:0; padding:0; cursor:pointer; text-decoration:underline; text-underline-offset:.18em; }
+.how { font-family:var(--mono); font-size:12px; color:var(--mute); }
+.steps-list { margin:0; padding:0; list-style:none; counter-reset:s; }
+.steps-list li { counter-increment:s; display:grid; grid-template-columns:28px minmax(0,1fr); gap:10px; padding:8px 6px; border-radius:8px; cursor:pointer; font-size:14px; border:0; }
+.steps-list li::before { content:counter(s); width:24px; height:24px; border-radius:50%; background:var(--hi); color:var(--surface); font-size:12px; font-weight:700; display:grid; place-items:center; }
+.steps-list li.pub::before { background:var(--red); } .steps-list li.planned::before { background:var(--new); }
+.steps-list li[aria-current="true"] { background:var(--soft); }
+.steps-list .how { display:block; }
+.stepnav { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.stages { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin:14px 0 6px; counter-reset:st; }
+.stage { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px 14px; counter-increment:st; min-width:0; }
+.stage h4 { margin:0 0 6px; font-size:14.5px; display:flex; gap:8px; align-items:baseline; }
+.stage h4::before { content:counter(st); font:700 12px var(--mono); color:var(--accent); }
+.stage p,.stage ul { font-size:13.5px; color:var(--mute); margin:0; } .stage ul { padding-left:18px; }
+.callout { border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); background:var(--warn-soft); border-radius:10px; padding:12px 16px; margin:12px 0; max-width:90ch; font-size:14px; }
+.tablebox { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+table { border-collapse:collapse; width:100%; font-size:13.5px; }
+th,td { text-align:left; vertical-align:top; padding:9px 12px; border-top:1px solid var(--line); }
+thead th { border-top:0; font-size:12px; letter-spacing:.05em; text-transform:uppercase; color:var(--mute); background:var(--soft); position:sticky; top:0; }
+td.mono { font-family:var(--mono); font-size:12.5px; white-space:nowrap; }
+.chain td:first-child { white-space:nowrap; font-weight:600; }
+.tag { display:inline-block; font:600 11px var(--mono); padding:1px 7px; border-radius:999px; background:var(--soft); color:var(--accent); margin:1px 4px 1px 0; white-space:nowrap; }
+.tag.red { background:var(--red-soft); color:var(--red); } .tag.planned { color:var(--new); } .tag.off { color:var(--mute); }
+select { font:14px var(--font); padding:7px 10px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--fg); max-width:100%; }
+.twin { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:16px 0; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px 20px; min-width:0; }
+.card h3 { margin:2px 0 8px; } .card .who { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+.card dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 14px; margin:10px 0 0; font-size:14px; }
+.card dt { font-weight:600; } .card dd { margin:0; }
+ul.plain { list-style:none; margin:0; padding:0; font-size:14px; }
+ul.plain li { padding:6px 0; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:2px 10px; }
+ul.plain li:first-child { border-top:0; } ul.plain li span { color:var(--mute); }
+.small { font-size:13.5px; color:var(--mute); margin-top:10px; }
+.stack { display:grid; gap:6px; margin:16px 0; }
+.layer { display:grid; grid-template-columns:190px minmax(0,1.4fr) minmax(0,1fr); gap:6px 22px; background:var(--surface); border:1px solid var(--line); border-left-width:6px; border-radius:10px; padding:12px 16px; }
+.layer .lname b { display:block; font-size:16px; } .layer .lname span { font-size:12.5px; color:var(--mute); }
+.layer h4 { margin:0 0 2px; font-size:11.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+.layer p { margin:0; font-size:14px; }
+ul.ticks { margin:0; padding-left:18px; font-size:14px; } ul.ticks li { margin:6px 0; }
+.sources { font-size:13px; color:var(--mute); columns:2 360px; column-gap:32px; padding-left:18px; }
+.sources li { margin:3px 0; break-inside:avoid; overflow-wrap:anywhere; }
+footer { color:var(--mute); font-size:13px; padding-block:32px 48px; }
+@media (max-width:820px) { .twin,.panel { grid-template-columns:minmax(0,1fr); } .layer { grid-template-columns:minmax(0,1fr); } }
+@media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<header class="hero"><div class="wrap" id="hero"></div></header>
+<main id="main"></main>
+<footer><div class="wrap" id="foot"></div></footer>
+<script>
+(function () {
+"use strict";
+var D = {"meta": {"title": "kubelet architecture", "summary": "How the kubelet runs one Kubernetes node with its defaults, every part it talks to, who needs what from whom, and in which order it comes up.", "date": "2026-12-02", "commits": {"kubernetes": 4738781}, "start": "kubelet", "footer": "Made from the kubernetes repository (the kubelet and its APIs only), tracked files only, defaults as in the code. A real cluster changes many of them.", "facts": ["**1 node**, 1 kubelet", "**1 door** from the network: :10250 (HTTPS)", "**1 runtime** over CRI (containerd by default)", "**4 plugin kinds**: CSI, DRA, device, credential provider"]}, "text": {"via": "through the API server", "map_lead": "Columns go from the cluster on the left to the node's own operating system on the right. The colour says whose a part is. Click a part to see what it needs and who needs it, or pick a flow to follow one task step by step. Grey lines are off by default.", "bringup": "Bringing a node up", "order_lead": "The kubelet starts from its flags and config file, gets a client certificate, registers its Node, then starts its managers, plugin watcher and pod workers.", "running": "Always on", "gaps": "Worth knowing", "status_lead": "What every kubelet runs with the defaults, what the defaults leave open, and every way into the node's admin side."}, "owners": {"k8s": {"name": "kubelet (Kubernetes)", "color": "#1d4e5f"}, "rt": {"name": "container runtime", "color": "#3a6ea5"}, "plug": {"name": "plugins (vendors, drivers)", "color": "#6b4f9c"}, "host": {"name": "the node's OS", "color": "#8a6326"}, "out": {"name": "the cluster, outside the node", "color": "#5f6f75", "dashed": true}}, "columns": [{"id": "out", "name": "Cluster and outside"}, {"id": "doors", "name": "Doors in"}, {"id": "core", "name": "kubelet"}, {"id": "plugins", "name": "Plugins on sockets"}, {"id": "runtime", "name": "Runtime and pods"}, {"id": "host", "name": "The node"}], "parts": [{"id": "apiserver", "name": "API server", "sub": "the control plane", "owner": "out", "column": "out", "order": 1, "what": "The one place the kubelet reads its pods, secrets and config maps from, and writes the Node, its Lease, pod status and events to. Also checks who may call the kubelet (webhook authentication and authorization).", "src": ["cmd/kubelet/app/server.go", "pkg/kubelet/config/apiserver.go", "pkg/kubelet/kubelet_node_status.go"]}, {"id": "clients", "name": "Clients", "sub": "kubectl, monitoring", "owner": "out", "column": "out", "order": 2, "what": "Call the kubelet's HTTPS port: `kubectl exec`, `logs`, `port-forward` (through the API server), metrics and stats (metrics-server, monitoring).", "src": ["pkg/kubelet/server/server.go"]}, {"id": "registry", "name": "Image registries", "sub": "Docker Hub, ghcr.io, private", "owner": "out", "column": "out", "order": 3, "what": "Hold the container images. The runtime pulls them; the kubelet only says which and with which credentials.", "src": ["pkg/kubelet/images/image_manager.go"]}, {"id": "https", "name": "kubelet API", "sub": "0.0.0.0:10250, HTTPS", "owner": "k8s", "column": "doors", "order": 1, "pills": [":10250"], "lines": ["/pods /stats /metrics", "/exec /attach /portForward", "/containerLogs /logs", "/checkpoint /debug/pprof"], "what": "The kubelet's server. Every request is authenticated (client certificate or a token the API server checks) and authorized by the API server. Anonymous requests are off by default.", "src": ["pkg/kubelet/server/server.go", "pkg/kubelet/server/auth.go", "pkg/kubelet/apis/config/v1beta1/defaults.go", "staging/src/k8s.io/kubelet/config/v1beta1/types.go:195"]}, {"id": "healthz", "name": "healthz", "sub": "127.0.0.1:10248", "owner": "k8s", "column": "doors", "order": 2, "what": "Plain HTTP health check, on the loopback address only.", "src": ["pkg/kubelet/apis/config/v1beta1/defaults.go"]}, {"id": "readonly", "name": "Read-only port", "sub": ":10255, off by default", "owner": "k8s", "column": "doors", "order": 3, "status": "off", "what": "An old unauthenticated port for pods and stats. Off unless `readOnlyPort` is set.", "src": ["staging/src/k8s.io/kubelet/config/v1beta1/types.go:204"]}, {"id": "kubelet", "name": "kubelet", "sub": "sync loop, pod workers", "owner": "k8s", "column": "core", "order": 1, "lines": ["one worker per pod", "admits, starts, stops pods", "reports status"], "what": "The node agent. Merges pods from the API server, the static-pod folder and a URL, admits them, and keeps each pod's containers, volumes and status in line with its spec.", "src": ["pkg/kubelet/kubelet.go", "pkg/kubelet/pod_workers.go", "pkg/kubelet/config/file.go"]}, {"id": "nodestatus", "name": "Node status and Lease", "sub": "every 10 s, lease 40 s", "owner": "k8s", "column": "core", "order": 2, "what": "Registers the Node, renews its Lease (the heartbeat) and reports status: every 10 s checked, written at least every 5 min or on change.", "src": ["pkg/kubelet/kubelet_node_status.go", "pkg/kubelet/kubelet.go", "pkg/kubelet/apis/config/v1beta1/defaults.go"]}, {"id": "certs", "name": "Certificate manager", "sub": "bootstrap, rotation", "owner": "k8s", "column": "core", "order": 3, "what": "Uses the bootstrap kubeconfig to ask for a client certificate (a CSR), stores it in the cert dir and rotates it before it expires. Can also bootstrap the serving certificate.", "src": ["pkg/kubelet/certificate/bootstrap/bootstrap.go", "pkg/kubelet/certificate/kubelet.go", "cmd/kubelet/app/options/options.go"]}, {"id": "pleg", "name": "PLEG", "sub": "pod lifecycle events", "owner": "k8s", "column": "core", "order": 4, "what": "Notices what changed in the runtime (a container started, died) by listing it regularly, or from the runtime's event stream (evented PLEG), and wakes the pod's worker.", "src": ["pkg/kubelet/pleg/generic.go", "pkg/kubelet/pleg/evented.go"]}, {"id": "prober", "name": "Probes", "sub": "liveness, readiness, startup", "owner": "k8s", "column": "core", "order": 5, "what": "Runs each container's probes (HTTP, TCP, gRPC, exec) and restarts or marks it not ready.", "src": ["pkg/kubelet/prober/prober.go"]}, {"id": "eviction", "name": "Eviction manager", "sub": "memory, disk, PIDs", "owner": "k8s", "column": "core", "order": 6, "what": "Watches the node's memory, disk and PIDs and evicts pods under pressure; image garbage collection starts at 85 % disk.", "src": ["pkg/kubelet/eviction/eviction_manager.go", "pkg/kubelet/apis/config/v1beta1/defaults.go"]}, {"id": "volumes", "name": "Volume manager", "sub": "attach, mount, unmount", "owner": "k8s", "column": "core", "order": 7, "what": "Mounts each pod's volumes before its containers start (secrets, config maps, emptyDir, CSI) and unmounts them after.", "src": ["pkg/kubelet/volumemanager", "pkg/kubelet/kubelet_volumes.go"]}, {"id": "cadvisor", "name": "cAdvisor", "sub": "built in", "owner": "k8s", "column": "core", "order": 8, "what": "Built-in resource stats per container and for the node, for eviction, `/stats` and `/metrics/cadvisor`.", "src": ["pkg/kubelet/cadvisor/cadvisor_linux.go"]}, {"id": "pluginwatcher", "name": "Plugin manager", "sub": "watches plugins_registry", "owner": "k8s", "column": "core", "order": 9, "what": "Watches `/var/lib/kubelet/plugins_registry/` for sockets of CSI and DRA drivers and registers them; device plugins register on `kubelet.sock` instead.", "src": ["pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go", "pkg/kubelet/kubeletconfig/defaults.go", "pkg/kubelet/kubelet_getters.go"]}, {"id": "podresources", "name": "Pod resources API", "sub": "gRPC socket", "owner": "k8s", "column": "core", "order": 10, "what": "Tells node agents which devices, CPUs and memory each pod got, on `/var/lib/kubelet/pod-resources/kubelet.sock`.", "src": ["pkg/kubelet/apis/podresources/server_v1.go", "pkg/kubelet/kubeletconfig/defaults.go"]}, {"id": "csi", "name": "CSI node plugin", "sub": "a storage driver", "owner": "plug", "column": "plugins", "order": 1, "what": "Stages and publishes volumes on this node (NodeStageVolume, NodePublishVolume) over gRPC on its own socket.", "src": ["pkg/volume/csi/csi_client.go"]}, {"id": "dra", "name": "DRA driver", "sub": "dynamic resource allocation", "owner": "plug", "column": "plugins", "order": 2, "what": "Prepares the devices a pod's ResourceClaims got (GPUs, NICs) before its containers start, over gRPC.", "src": ["pkg/kubelet/cm/dra/plugin/dra_plugin.go"]}, {"id": "deviceplugin", "name": "Device plugin", "sub": "GPUs, FPGAs", "owner": "plug", "column": "plugins", "order": 3, "what": "Registers on `/var/lib/kubelet/device-plugins/kubelet.sock`, lists its devices, and allocates them to containers.", "src": ["pkg/kubelet/cm/devicemanager/manager.go", "staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/constants.go"]}, {"id": "credprovider", "name": "Credential provider", "sub": "exec plugin", "owner": "plug", "column": "plugins", "order": 4, "status": "optional", "what": "A binary the kubelet runs to get registry credentials (e.g. for a cloud registry). Only with `--image-credential-provider-config`.", "src": ["cmd/kubelet/app/options/options.go"]}, {"id": "nodeagent", "name": "Node agents", "sub": "monitoring, exporters", "owner": "plug", "column": "plugins", "order": 5, "what": "Read the pod resources API to map devices to pods.", "src": ["pkg/kubelet/apis/podresources/server_v1.go"]}, {"id": "runtime", "name": "Container runtime", "sub": "containerd or CRI-O", "owner": "rt", "column": "runtime", "order": 1, "lines": ["RuntimeService", "ImageService"], "what": "Runs pod sandboxes and containers and pulls images, behind the CRI gRPC API on `unix:///run/containerd/containerd.sock` by default. Sets up pod networking itself (with CNI), not the kubelet.", "src": ["staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto", "pkg/kubelet/apis/config/v1beta1/defaults.go", "pkg/kubelet/kuberuntime/kuberuntime_manager.go"]}, {"id": "pods", "name": "Pods", "sub": "sandboxes and containers", "owner": "rt", "column": "runtime", "order": 2, "what": "What runs. Each pod a sandbox with its own network namespace, its containers in cgroups the kubelet chose.", "src": ["staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"]}, {"id": "rootdir", "name": "/var/lib/kubelet", "sub": "the root dir", "owner": "host", "column": "host", "order": 1, "what": "Pod volumes and their mounts, plugin sockets, checkpoints, the pod resources socket, certificates (`pki/`).", "src": ["cmd/kubelet/app/options/options.go", "pkg/kubelet/kubelet_getters.go"]}, {"id": "manifests", "name": "Static pod folder", "sub": "staticPodPath", "owner": "host", "column": "host", "order": 2, "what": "Pod files the kubelet runs without the API server (`staticPodPath`), e.g. the control plane itself on a kubeadm node.", "src": ["pkg/kubelet/config/file.go", "staging/src/k8s.io/kubelet/config/v1beta1/types.go"]}, {"id": "cgroups", "name": "cgroups", "sub": "driver cgroupfs", "owner": "host", "column": "host", "order": 3, "what": "The kernel's resource limits. The container manager sets up node, QoS and pod cgroups; the runtime puts containers into them.", "src": ["pkg/kubelet/cm/container_manager_linux.go", "pkg/kubelet/cm/cgroup_manager_linux.go", "staging/src/k8s.io/kubelet/config/v1beta1/types.go"]}, {"id": "podlogs", "name": "/var/log/pods", "sub": "container logs", "owner": "host", "column": "host", "order": 4, "what": "The runtime writes each container's output here; the kubelet reads and rotates it for `kubectl logs`.", "src": ["staging/src/k8s.io/kubelet/config/v1beta1/types.go:161", "pkg/kubelet/logs"]}, {"id": "logind", "name": "systemd-logind", "sub": "D-Bus", "owner": "host", "column": "host", "order": 5, "status": "optional", "what": "Tells the kubelet the node is shutting down (an inhibitor lock), so it can stop pods gracefully. Only with `shutdownGracePeriod`.", "src": ["pkg/kubelet/nodeshutdown/nodeshutdown_manager_linux.go"]}], "links": [{"id": "kubelet-apiserver", "from": "kubelet", "to": "apiserver", "how": "HTTPS :6443 (watch)", "what": "Watches the pods bound to this node, reads their secrets and config maps, writes pod status and events", "auth": "client certificate (system:node:<name>)", "when": "always", "src": ["pkg/kubelet/config/apiserver.go", "cmd/kubelet/app/server.go"]}, {"id": "nodestatus-apiserver", "from": "nodestatus", "to": "apiserver", "how": "HTTPS :6443", "what": "Registers the Node; renews its Lease; writes node status", "auth": "client certificate", "when": "lease renewed every ~10 s, status every 10 s to 5 min", "src": ["pkg/kubelet/kubelet_node_status.go", "pkg/kubelet/kubelet.go"]}, {"id": "certs-apiserver", "from": "certs", "to": "apiserver", "how": "HTTPS :6443 (CSR API)", "what": "Asks for its client certificate with the bootstrap token, then rotates it", "auth": "bootstrap token, then the current certificate", "when": "first start, before expiry", "src": ["pkg/kubelet/certificate/bootstrap/bootstrap.go", "pkg/kubelet/certificate/kubelet.go"]}, {"id": "https-apiserver", "from": "https", "to": "apiserver", "how": "HTTPS :6443", "what": "TokenReview and SubjectAccessReview: who calls, may they", "auth": "client certificate", "when": "every request (cached 2 min / 5 min)", "src": ["pkg/kubelet/server/auth.go", "cmd/kubelet/app/auth.go", "pkg/kubelet/apis/config/v1beta1/defaults.go"]}, {"id": "clients-https", "from": "clients", "to": "https", "how": "HTTPS :10250", "what": "exec, attach, port-forward, logs (kubectl through the API server); metrics and stats", "auth": "client certificate or bearer token", "when": "on request", "public": true, "src": ["pkg/kubelet/server/server.go"]}, {"id": "apiserver-https", "from": "apiserver", "to": "https", "how": "HTTPS :10250", "what": "Proxies kubectl exec, logs and port-forward to the kubelet", "auth": "the API server's kubelet client certificate", "when": "on request", "src": ["pkg/kubelet/server/server.go"]}, {"id": "https-kubelet", "from": "https", "to": "kubelet", "how": "in process", "what": "Pods, logs, exec streams, stats, checkpoints", "auth": "-", "when": "on request", "src": ["pkg/kubelet/server/server.go"]}, {"id": "healthz-kubelet", "from": "healthz", "to": "kubelet", "how": "in process", "what": "Health of the sync loop", "auth": "none", "when": "on request", "src": ["pkg/kubelet/apis/config/v1beta1/defaults.go"]}, {"id": "readonly-kubelet", "from": "readonly", "to": "kubelet", "how": "HTTP :10255", "what": "Pods and stats without authentication", "auth": "none", "when": "only when readOnlyPort is set", "status": "off", "src": ["staging/src/k8s.io/kubelet/config/v1beta1/types.go:204"]}, {"id": "kubelet-manifests", "from": "kubelet", "to": "manifests", "how": "files", "what": "Reads static pods and mirrors them to the API server", "auth": "-", "when": "every 20 s and on change", "kind": "files", "src": ["pkg/kubelet/config/file.go"]}, {"id": "pleg-runtime", "from": "pleg", "to": "runtime", "how": "CRI gRPC (ListPodSandbox, events)", "what": "What changed in the runtime", "auth": "socket permissions", "when": "every second (generic) or streamed (evented)", "src": ["pkg/kubelet/pleg/generic.go", "pkg/kubelet/pleg/evented.go"]}, {"id": "pleg-kubelet", "from": "pleg", "to": "kubelet", "how": "in process", "what": "Wakes the pod's worker", "auth": "-", "when": "on change", "src": ["pkg/kubelet/pleg/generic.go", "pkg/kubelet/kubelet.go"]}, {"id": "prober-pods", "from": "prober", "to": "pods", "how": "HTTP, TCP, gRPC, exec", "what": "Liveness, readiness and startup probes", "auth": "-", "when": "every periodSeconds", "src": ["pkg/kubelet/prober/prober.go"]}, {"id": "eviction-cadvisor", "from": "eviction", "to": "cadvisor", "how": "in process", "what": "Memory, disk and PID figures", "auth": "-", "when": "every 10 s", "src": ["pkg/kubelet/eviction/eviction_manager.go"]}, {"id": "eviction-kubelet", "from": "eviction", "to": "kubelet", "how": "in process", "what": "Evicts pods under pressure", "auth": "-", "when": "under pressure", "src": ["pkg/kubelet/eviction/eviction_manager.go"]}, {"id": "cadvisor-cgroups", "from": "cadvisor", "to": "cgroups", "how": "files", "what": "Reads usage per container and for the node", "auth": "root", "when": "always", "kind": "files", "src": ["pkg/kubelet/cadvisor/cadvisor_linux.go"]}, {"id": "kubelet-runtime", "from": "kubelet", "to": "runtime", "how": "CRI gRPC, unix socket", "what": "RunPodSandbox, CreateContainer, StartContainer, StopPodSandbox, exec and logs streams", "auth": "socket permissions (root)", "when": "always", "src": ["pkg/kubelet/kuberuntime/kuberuntime_manager.go", "staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"]}, {"id": "kubelet-runtime-image", "from": "kubelet", "to": "runtime", "how": "CRI gRPC ImageService", "what": "PullImage with the pod's credentials; image garbage collection", "auth": "socket permissions", "when": "pod start, disk above 85 %", "src": ["pkg/kubelet/images/image_manager.go", "staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"]}, {"id": "runtime-registry", "from": "runtime", "to": "registry", "how": "HTTPS (OCI distribution)", "what": "Pulls the images", "auth": "pull secrets or provider credentials", "when": "on pull", "src": ["pkg/kubelet/images/image_manager.go"]}, {"id": "runtime-pods", "from": "runtime", "to": "pods", "how": "creates, starts", "what": "Sandboxes, network namespaces (CNI), containers", "auth": "-", "when": "pod start", "kind": "files", "src": ["staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"]}, {"id": "runtime-podlogs", "from": "runtime", "to": "podlogs", "how": "files", "what": "Writes each container's output", "auth": "root", "when": "always", "kind": "files", "src": ["staging/src/k8s.io/kubelet/config/v1beta1/types.go:161"]}, {"id": "kubelet-podlogs", "from": "kubelet", "to": "podlogs", "how": "files", "what": "Reads logs for kubectl logs; rotates them", "auth": "root", "when": "on request, every 10 s", "kind": "files", "src": ["pkg/kubelet/logs"]}, {"id": "kubelet-cgroups", "from": "kubelet", "to": "cgroups", "how": "files", "what": "Node, QoS and pod cgroups; CPU and memory managers", "auth": "root", "when": "start, each pod", "kind": "files", "src": ["pkg/kubelet/cm/container_manager_linux.go", "pkg/kubelet/cm/cgroup_manager_linux.go"]}, {"id": "kubelet-credprovider", "from": "kubelet", "to": "credprovider", "how": "exec (stdin/stdout JSON)", "what": "Registry credentials for an image", "auth": "-", "when": "before a pull, cached", "status": "optional", "src": ["cmd/kubelet/app/options/options.go"]}, {"id": "volumes-rootdir", "from": "volumes", "to": "rootdir", "how": "files", "what": "Mounts pod volumes under pods/<uid>/volumes", "auth": "root", "when": "pod start and stop", "kind": "files", "src": ["pkg/kubelet/kubelet_volumes.go", "pkg/kubelet/kubelet_getters.go"]}, {"id": "volumes-apiserver", "from": "volumes", "to": "apiserver", "how": "HTTPS :6443", "what": "Secrets, config maps, projected service account tokens for volumes", "auth": "client certificate (only what the node authorizer allows)", "when": "pod start and refresh", "src": ["pkg/kubelet/kubelet_volumes.go", "pkg/kubelet/token"]}, {"id": "volumes-csi", "from": "volumes", "to": "csi", "how": "CSI gRPC, unix socket", "what": "NodeStageVolume, NodePublishVolume, unpublish", "auth": "socket permissions", "when": "pod start and stop", "src": ["pkg/volume/csi/csi_client.go"]}, {"id": "pluginwatcher-rootdir", "from": "pluginwatcher", "to": "rootdir", "how": "files (inotify)", "what": "Finds new sockets in plugins_registry/", "auth": "root", "when": "always", "kind": "files", "src": ["pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go"]}, {"id": "pluginwatcher-csi", "from": "pluginwatcher", "to": "csi", "how": "gRPC GetInfo", "what": "Registers the CSI driver: its name and socket", "auth": "socket permissions", "when": "when its socket appears", "src": ["pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go"]}, {"id": "pluginwatcher-dra", "from": "pluginwatcher", "to": "dra", "how": "gRPC GetInfo", "what": "Registers the DRA driver", "auth": "socket permissions", "when": "when its socket appears", "src": ["pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go", "pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go"]}, {"id": "kubelet-dra", "from": "kubelet", "to": "dra", "how": "DRA gRPC", "what": "NodePrepareResources before a pod starts, unprepare after", "auth": "socket permissions", "when": "pod start and stop", "src": ["pkg/kubelet/cm/dra/plugin/dra_plugin.go"]}, {"id": "deviceplugin-kubelet", "from": "deviceplugin", "to": "kubelet", "how": "gRPC Register on kubelet.sock", "what": "Registers the plugin and its resource name", "auth": "socket permissions", "when": "plugin start", "src": ["pkg/kubelet/cm/devicemanager/manager.go", "staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/constants.go"]}, {"id": "kubelet-deviceplugin", "from": "kubelet", "to": "deviceplugin", "how": "gRPC ListAndWatch, Allocate", "what": "Its devices and their health; allocation for a container", "auth": "socket permissions", "when": "always; container start", "src": ["pkg/kubelet/cm/devicemanager/manager.go"]}, {"id": "nodeagent-podresources", "from": "nodeagent", "to": "podresources", "how": "gRPC, unix socket", "what": "List and GetAllocatableResources: which pod got which device, CPU, memory", "auth": "socket permissions", "when": "on request", "src": ["pkg/kubelet/apis/podresources/server_v1.go"]}, {"id": "podresources-kubelet", "from": "podresources", "to": "kubelet", "how": "in process", "what": "The device, CPU and memory managers' state", "auth": "-", "when": "on request", "src": ["pkg/kubelet/apis/podresources/server_v1.go"]}, {"id": "logind-kubelet", "from": "logind", "to": "kubelet", "how": "D-Bus signal", "what": "The node shuts down: stop pods within shutdownGracePeriod", "auth": "system bus", "when": "at shutdown", "status": "optional", "src": ["pkg/kubelet/nodeshutdown/nodeshutdown_manager_linux.go"]}], "flows": [{"id": "podstart", "name": "A pod starts", "steps": [["kubelet-apiserver", "The scheduler bound a pod to this node; the kubelet's watch on the API server sees it."], ["kubelet-cgroups", "The kubelet admits it and makes its pod cgroup."], ["volumes-apiserver", "The volume manager fetches its secrets, config maps and service account token…"], ["volumes-csi", "…and asks the CSI driver to stage and publish its persistent volume."], ["volumes-rootdir", "Everything is mounted under /var/lib/kubelet/pods/<uid>/volumes."], ["kubelet-runtime", "The kubelet asks the runtime for a pod sandbox (the runtime sets up the network with CNI)."], ["kubelet-runtime-image", "It asks the runtime to pull the image…"], ["runtime-registry", "…which pulls it from the registry."], ["runtime-pods", "The runtime creates and starts the containers."], ["pleg-runtime", "PLEG sees them running…"], ["prober-pods", "…the probes start, and once readiness passes…"], ["kubelet-apiserver", "…the kubelet writes the pod's status Ready."]]}, {"id": "heartbeat", "name": "Node heartbeat", "steps": [["eviction-cadvisor", "The eviction manager reads memory and disk from cAdvisor."], ["cadvisor-cgroups", "cAdvisor reads them from the cgroups."], ["nodestatus-apiserver", "The kubelet renews the node's Lease about every 10 s, and writes node status when it changed (at least every 5 min). Without a renewed Lease for 40 s the node counts as not ready."]]}, {"id": "exec", "name": "kubectl exec", "steps": [["apiserver-https", "kubectl asks the API server, which calls the kubelet on port 10250."], ["https-apiserver", "The kubelet asks the API server who that is and whether it may exec (cached)."], ["https-kubelet", "Allowed: the request goes to the kubelet…"], ["kubelet-runtime", "…which asks the runtime for an exec stream, and the bytes flow back the same way."]]}, {"id": "logs", "name": "kubectl logs", "steps": [["apiserver-https", "kubectl logs goes through the API server to the kubelet."], ["https-apiserver", "The kubelet checks the caller with the API server."], ["kubelet-podlogs", "It reads the container's log file in /var/log/pods…"], ["runtime-podlogs", "…which the runtime writes."]]}, {"id": "device", "name": "A GPU for a pod", "steps": [["deviceplugin-kubelet", "The GPU vendor's device plugin registers on kubelet.sock."], ["kubelet-deviceplugin", "The kubelet lists its GPUs and reports them as node capacity."], ["nodestatus-apiserver", "The node's status shows e.g. nvidia.com/gpu: 4."], ["kubelet-deviceplugin", "A pod asks for one: Allocate gives the device files and env for the container."], ["nodeagent-podresources", "A monitoring agent asks the pod resources API which pod has which GPU."]]}, {"id": "bootstrap", "name": "A new node joins", "steps": [["certs-apiserver", "With the bootstrap token the kubelet sends a CSR and gets its client certificate."], ["nodestatus-apiserver", "It registers its Node and starts the Lease."], ["kubelet-manifests", "It runs the static pods from its manifest folder (on a kubeadm control-plane node: the control plane itself)."], ["pluginwatcher-rootdir", "The plugin manager watches plugins_registry/ for drivers."], ["kubelet-apiserver", "It watches the pods bound to it."]]}], "bringup": [{"name": "Config", "text": "Flags and the config file (`KubeletConfiguration`); the defaults in this map come from `pkg/kubelet/apis/config/v1beta1/defaults.go`."}, {"name": "Credentials", "text": "Without a kubeconfig: the bootstrap kubeconfig, a CSR, the client certificate in the cert dir. Before anything talks to the API server."}, {"name": "Runtime", "text": "Connects to the CRI socket (`unix:///run/containerd/containerd.sock`); the kubelet fails without it."}, {"name": "Container manager", "text": "Node and QoS cgroups, CPU, memory, device and DRA managers, before any pod."}, {"name": "Node", "text": "Registers its Node, starts the Lease, then status updates."}, {"name": "Server", "text": "Opens 10250 (HTTPS) and 10248 (healthz on loopback)."}, {"name": "Plugins and pods", "items": ["The plugin watcher on plugins_registry/", "Device plugins on kubelet.sock", "Static pods from the manifest folder", "Pods from the API server"]}], "warnings": [{"title": "Static pods before the API server", "text": "On a kubeadm control-plane node the kubelet starts the API server itself from the static-pod folder: until it answers, the kubelet retries registering the node and the watches."}], "status": {"running": ["The kubelet API on 10250 with webhook authentication and authorization, healthz on loopback", "Client certificate rotation, the node Lease, PLEG, probes, eviction, cAdvisor", "The plugin watcher, the device plugin socket, the pod resources API"], "gaps": [{"label": "Unchecked", "text": "Pod networking (CNI) is the runtime's job, configured outside this repository; the kubelet only asks for a sandbox."}, {"label": "Unchecked", "text": "The runtime's own settings (containerd's config, its socket's permissions, registry mirrors) live outside this repository."}, {"label": "Privileged", "text": "The kubelet runs as root and talks to the runtime socket, which is root on the node. Anyone with exec on 10250 runs commands in any pod on the node: guard who gets `nodes/proxy`."}, {"label": "Not wired", "text": "The serving certificate is self-signed unless `serverTLSBootstrap` is set; clients that verify it need it."}, {"label": "Floating tags", "text": "Images without a digest are pulled again only by policy (`IfNotPresent` for tagged images, `Always` for `:latest`)."}]}, "admin": [{"way": "kubelet API (exec", "logs": null, "debug handlers)": null, "from": "port 10250", "protected": "client certificate or token, checked by the API server; enableDebuggingHandlers on by default", "public": true}, {"way": "Read-only port", "from": "port 10255", "protected": "nothing: off by default (readOnlyPort 0)"}, {"way": "healthz", "from": "127.0.0.1:10248", "protected": "loopback only"}, {"way": "Runtime socket", "from": "the node", "protected": "root"}, {"way": "Static pod folder", "from": "the node", "protected": "root: whoever writes here runs pods"}], "sources": ["`cmd/kubelet/app/` (flags, server start, auth)", "`pkg/kubelet/` (sync loop, node status, PLEG, prober, eviction, volume, plugin and device managers, server, pod resources)", "`pkg/kubelet/apis/config/v1beta1/defaults.go`, `staging/src/k8s.io/kubelet/config/v1beta1/types.go` (defaults)", "`staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto` (CRI)", "`pkg/volume/csi/csi_client.go`"]};
+var NS = "http://www.w3.org/2000/svg";
+var $ = function (s) { return document.querySelector(s); };
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function md(s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>"); }
+function plain(s) { return String(s == null ? "" : s).replace(/[`*]/g, ""); }
+var OWN = D.owners || {};
+function ownColor(o) { return (OWN[o] && OWN[o].color) || "#888"; }
+function ownName(o) { return (OWN[o] && OWN[o].name) || o; }
+function tagOwn(o) { return '<span class="tag" style="color:' + ownColor(o) + '">' + esc(ownName(o)) + "</span>"; }
+
+/* ---------- hero, sections ---------- */
+var secs = [];
+var main = $("#main");
+function section(id, title, lead, body) {
+  secs.push([id, title]);
+  main.insertAdjacentHTML("beforeend", '<section id="' + id + '"><div class="wrap"><h2>' + esc(title) + "</h2>" + (lead ? '<p class="lead">' + md(lead) + "</p>" : "") + body + "</div></section>");
+}
+var T = D.text || {};
+
+if (D.projects && D.projects.length) {
+  var h = '<div class="twin">' + D.projects.map(function (p) {
+    var c = ownColor(p.owner);
+    return '<article class="card" style="border:2px solid ' + c + '"><div class="who" style="color:' + c + '">' + esc(p.label) + "</div><h3>" + esc(p.name) + "</h3><p>" + md(p.text) + "</p><dl>" +
+      Object.keys(p.fields || {}).map(function (k) { return "<dt>" + esc(k) + "</dt><dd>" + md(p.fields[k]) + "</dd>"; }).join("") + "</dl></article>";
+  }).join("") + "</div>";
+  if (D.contract && D.contract.length) {
+    h += "<h3>" + esc(T.contract || "Where they meet") + '</h3><div class="twin">' + D.contract.map(function (c) {
+      return '<div class="card"><h4 style="margin:0 0 8px">' + esc(c.title) + '</h4><ul class="plain">' + c.items.map(function (i) { return "<li><code>" + esc(i[0]) + "</code> <span>" + md(i[1]) + "</span></li>"; }).join("") + "</ul>" + (c.note ? '<p class="small">' + md(c.note) + "</p>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  if (D.code_sources && D.code_sources.length) {
+    h += "<h3>Where the code comes from</h3><div class=\"tablebox\"><table><thead><tr><th>Source</th><th>Whose</th><th>How it gets to the server</th><th>What runs</th></tr></thead><tbody>" +
+      D.code_sources.map(function (r) { return "<tr><td>" + md(r.source) + "</td><td>" + tagOwn(r.whose) + "</td><td>" + md(r.how) + "</td><td>" + md(r.runs) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  section("projects", T.projects || "What's what", T.projects_lead, h);
+}
+
+if (D.layers && D.layers.length) {
+  section("layers", "The layers", T.layers_lead || "From the people at the top to the services outside at the bottom. Each layer gives something to the one above and needs something from the ones below.",
+    '<div class="stack">' + D.layers.map(function (l) {
+      return '<div class="layer" style="border-left-color:' + ownColor(l.owner) + '"><div class="lname"><b>' + esc(l.name) + "</b><span>" + esc(l.sub || "") + "</span></div><div><h4>" + esc(l.gives_label || "Gives") + "</h4><p>" + md(l.gives) + "</p></div><div><h4>Needs</h4><p>" + md(l.needs) + "</p></div></div>";
+    }).join("") + "</div>");
+}
+
+section("map", "The map", T.map_lead || "Columns go from the internet on the left inward. The colour of a part says whose it is. Click a part to see what it needs and who needs it (point at a line to see how they talk), or pick a flow to follow one task step by step.",
+  ((D.flows || []).length ? '<div class="controls"><span class="lbl-up">Follow a flow</span><div class="seg" id="flows"></div></div>' : "") +
+  '<div class="mapbox"><svg id="mapsvg" role="img" aria-label="Every part and how they connect"></svg></div>' +
+  '<div class="legend owners" aria-hidden="true">' + Object.keys(OWN).map(function (k) { return '<span><b class="sw" style="border-color:' + ownColor(k) + (OWN[k].dashed ? ";border-style:dashed" : "") + '"></b>' + esc(ownName(k)) + "</span>"; }).join("") + "</div>" +
+  '<div class="legend" aria-hidden="true"><span><i></i>direct</span><span><i class="via"></i>' + esc(T.via || "through the edge") + '</span><span><i class="files"></i>files, socket or creates</span><span><i class="pub"></i>comes from the internet</span><span><i class="off"></i>switched off or optional</span><span><i class="planned"></i>planned</span></div>' +
+  '<div class="panel" id="panel" aria-live="polite"></div>');
+
+if ((D.bringup || []).length || (D.sequences || []).length) {
+  var o = "";
+  if ((D.bringup || []).length) {
+    o += "<h3>" + esc(T.bringup || "Bringing it up") + '</h3><div class="stages">' + D.bringup.map(function (s) {
+      return '<div class="stage"><h4>' + esc(s.name) + "</h4>" + (s.text ? "<p>" + md(s.text) + "</p>" : "") + (s.items ? "<ul>" + s.items.map(function (i) { return "<li>" + md(i) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  (D.warnings || []).forEach(function (w) { o += '<div class="callout"><b>' + esc(w.title) + ".</b> " + md(w.text) + "</div>"; });
+  (D.sequences || []).forEach(function (sq) {
+    o += "<h3>" + esc(sq.name) + "</h3>" + (sq.note ? '<p class="lead">' + md(sq.note) + "</p>" : "") +
+      '<div class="tablebox"><table class="chain"><thead><tr><th>Step</th><th>Talks to</th><th>Needs</th><th>Produces</th></tr></thead><tbody>' +
+      sq.steps.map(function (s) { return "<tr><td>" + esc(s.name) + "</td><td>" + md(s.talks_to) + "</td><td>" + md(s.needs) + "</td><td>" + md(s.produces) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  });
+  section("order", "Order and dependencies", T.order_lead, o);
+}
+
+section("connections", "Every connection", "The same lines as on the map, as a list.",
+  '<p><label for="filter">Show the connections of </label><select id="filter"></select></p><div class="tablebox"><table id="conn"><thead><tr><th>From</th><th>To</th><th>How</th><th>What for</th><th>Authenticates with</th><th>When</th></tr></thead><tbody></tbody></table></div>');
+
+if (D.status) {
+  var st = D.status, s2 = '<div class="twin"><div class="card"><h3>' + esc(T.running || "Running") + '</h3><ul class="ticks">' + (st.running || []).map(function (r) { return "<li>" + md(r) + "</li>"; }).join("") +
+    '</ul></div><div class="card"><h3>' + esc(T.gaps || "Not there yet") + '</h3><ul class="ticks">' + (st.gaps || []).map(function (g) { return "<li><b>" + esc(g.label) + ":</b> " + md(g.text) + "</li>"; }).join("") + "</ul></div></div>";
+  if ((D.admin || []).length) {
+    s2 += "<h3>Ways into the admin side</h3><div class=\"tablebox\"><table><thead><tr><th>Way in</th><th>Reachable from</th><th>Protected by</th></tr></thead><tbody>" +
+      D.admin.map(function (a) { return "<tr><td>" + md(a.way) + "</td><td>" + (a.public ? '<span class="tag red">internet</span> ' : "") + md(a.from) + "</td><td>" + md(a.protected) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  section("now", "Where it stands", T.status_lead, s2);
+}
+
+if ((D.sources || []).length) {
+  section("sources", "Sources", "Read on " + D.meta.date + " from tracked files only" + (D.meta.commits ? " (" + Object.keys(D.meta.commits).map(function (k) { return k + " @ " + D.meta.commits[k]; }).join(", ") + ")" : "") + ". Nothing was run against production.",
+    '<ul class="sources">' + D.sources.map(function (s) { return "<li>" + md(s) + "</li>"; }).join("") + "</ul>");
+}
+
+$("#hero").innerHTML = "<h1>" + esc(D.meta.title) + "</h1><p>" + md(D.meta.summary) + '</p><ul class="facts">' + (D.meta.facts || []).map(function (f) { return "<li>" + md(f) + "</li>"; }).join("") +
+  '</ul><nav class="jump" aria-label="On this page">' + secs.map(function (s) { return '<a href="#' + s[0] + '">' + esc(s[1]) + "</a>"; }).join("") + "</nav>";
+$("#foot").innerHTML = md(D.meta.footer || "") + " Built with SAD (System Architecture &amp; Dependencies), " + esc(D.meta.date) + ".";
+
+/* ---------- map layout (automatic) ---------- */
+var PARTS = D.parts, LINKS = D.links, GROUPS = D.groups || [], COLS = D.columns;
+var W = 1290, M = 8, G = 46, TOP = 50;
+var colW = (W - 2 * M - (COLS.length - 1) * G) / COLS.length;
+var colX = {}; COLS.forEach(function (c, i) { colX[c.id] = M + i * (colW + G); c.i = i; });
+var colIdx = {}; COLS.forEach(function (c) { colIdx[c.id] = c.i; });
+var byId = {}, grpById = {};
+GROUPS.forEach(function (g) { grpById[g.id] = g; byId[g.id] = g; });
+var maxY = 0;
+COLS.forEach(function (c) {
+  var list = PARTS.filter(function (p) { return p.column === c.id; }).sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  var y = TOP, curG = null;
+  list.forEach(function (p, i) {
+    if (p.group !== curG) {
+      if (curG) { grpById[curG].y1 = y - 4; y += 26; }
+      curG = p.group || null;
+      if (curG) { var g = grpById[curG]; g.x = colX[c.id] + 2; g.w = colW - 4; g.y0 = y; g.col = c.id; y += 26; }
+    }
+    var lines = p.lines || [];
+    p.h = (!p.sub && !lines.length) ? 36 : 50 + (lines.length ? 12 + lines.length * 17 : 0);
+    if (p.pills) y += 8;
+    p.x = colX[c.id] + (curG ? 12 : 8); p.w = colW - (curG ? 24 : 16); p.y = y;
+    if (p.pos) { for (var k in p.pos) p[k] = p.pos[k]; }
+    y = p.y + p.h + 16;
+    byId[p.id] = p;
+  });
+  if (curG) { grpById[curG].y1 = y - 4; y += 30; }
+  maxY = Math.max(maxY, y);
+});
+GROUPS.forEach(function (g) { if (g.y0 != null) { g.y = g.y0; g.h = g.y1 - g.y0 + 24; maxY = Math.max(maxY, g.y + g.h + 10); } });
+var H = maxY + 20;
+var svg = $("#mapsvg");
+svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+function el(name, attrs, parent) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+var defs = el("defs", {}, svg);
+["base", "hi", "pub", "planned", "off"].forEach(function (k) {
+  var m = el("marker", { id: "mk-" + k, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M0,0 L10,5 L0,10 z", "class": "mk-" + k }, m);
+});
+var gBands = el("g", {}, svg), gWires = el("g", {}, svg), gNodes = el("g", {}, svg), gLabels = el("g", {}, svg);
+COLS.forEach(function (c) {
+  el("rect", { x: colX[c.id], y: 36, width: colW, height: H - 44, rx: 10, "class": "band" }, gBands);
+  var t = el("text", { x: colX[c.id] + 10, y: 26, "class": "bandtitle" }, gBands); t.textContent = c.name;
+});
+GROUPS.forEach(function (g) {
+  if (g.y == null) return;
+  el("rect", { x: g.x, y: g.y, width: g.w, height: g.h, rx: 12, "class": "grp" }, gBands);
+  var a = el("text", { x: g.x + 10, y: g.y + 17, "class": "note" }, gBands); a.textContent = g.name;
+  if (g.note) { var b = el("text", { x: g.x + 10, y: g.y + g.h - 8, "class": "note" }, gBands); b.textContent = g.note; }
+});
+function colOf(id) { var n = byId[id]; return colIdx[n.column || n.col]; }
+function cyOf(n) { return n.y + n.h / 2; }
+
+/* ports: spread each link's end along the side it uses */
+var ends = {};
+LINKS.forEach(function (l) {
+  var a = byId[l.from], b = byId[l.to], ca = colOf(l.from), cb = colOf(l.to);
+  var sa, sb;
+  if (ca < cb) { sa = "r"; sb = "l"; } else if (ca > cb) { sa = "l"; sb = "r"; } else { sa = "r"; sb = "r"; }
+  l._sa = sa; l._sb = sb;
+  (ends[l.from + sa] = ends[l.from + sa] || []).push({ l: l, end: "a", other: cyOf(b) });
+  (ends[l.to + sb] = ends[l.to + sb] || []).push({ l: l, end: "b", other: cyOf(a) });
+});
+Object.keys(ends).forEach(function (k) {
+  var arr = ends[k].sort(function (x, y) { return x.other - y.other; });
+  var n = arr[0].end === "a" ? byId[arr[0].l.from] : byId[arr[0].l.to];
+  var pad = Math.min(8, n.h / 6);
+  arr.forEach(function (e, i) { e.l["_y" + e.end] = n.y + pad + (i + 1) * (n.h - 2 * pad) / (arr.length + 1); });
+});
+/* lanes: each gap between columns holds vertical runs, spread out */
+var lanes = {};
+LINKS.forEach(function (l) {
+  var ca = colOf(l.from), cb = colOf(l.to), gap;
+  if (ca < cb) gap = cb - 1; else if (ca > cb) gap = cb; else gap = ca;
+  l._gap = gap; (lanes[gap] = lanes[gap] || []).push(l);
+});
+Object.keys(lanes).forEach(function (g) {
+  var arr = lanes[g], n = arr.length, step = Math.min(6, (G - 10) / Math.max(1, n));
+  arr.sort(function (x, y) { return (x._ya + x._yb) - (y._ya + y._yb); });
+  arr.forEach(function (l, i) { l._lx = M + (+g + 1) * colW + (+g) * G + G / 2 + (i - (n - 1) / 2) * step; });
+});
+function pointsOf(l) {
+  var a = byId[l.from], b = byId[l.to];
+  var x1 = l._sa === "r" ? a.x + a.w : a.x, x2 = l._sb === "r" ? b.x + b.w : b.x;
+  if (l.via) return [[x1, l._ya]].concat(l.via).concat([[x2, l._yb]]);
+  return [[x1, l._ya], [l._lx, l._ya], [l._lx, l._yb], [x2, l._yb]];
+}
+
+/* nodes */
+var nodeEls = {};
+PARTS.forEach(function (n) {
+  var c = ownColor(n.owner), dashed = OWN[n.owner] && OWN[n.owner].dashed;
+  var g = el("g", { "class": "node" + (n.status && n.status !== "running" ? " st-" + n.status : ""), tabindex: "0", role: "button", "data-id": n.id }, gNodes);
+  el("rect", { "class": "box", x: n.x, y: n.y, width: n.w, height: n.h, rx: 8, style: "stroke:" + c + ";fill:color-mix(in srgb," + c + " 9%,var(--surface))" + (dashed ? ";stroke-dasharray:4 3" : "") }, g);
+  var small = n.h < 40;
+  var t = el("text", { "class": "t", x: n.x + 10, y: small ? n.y + n.h / 2 + 4.5 : n.y + 20 }, g); t.textContent = n.name;
+  if (!small && n.sub) { var s = el("text", { "class": "s", x: n.x + 10, y: n.y + 36 }, g); s.textContent = n.sub; }
+  (n.lines || []).forEach(function (line, i) { var lt = el("text", { "class": "s", x: n.x + 10, y: n.y + 62 + i * 17 }, g); lt.textContent = line; });
+  if (n.pills) {
+    var px = n.x + n.w - 6;
+    for (var i = n.pills.length - 1; i >= 0; i--) {
+      var w = n.pills[i].length * 6.3 + 10; px -= w;
+      var pg = el("g", { "class": "pill" }, g);
+      el("rect", { x: px, y: n.y - 8, width: w, height: 16, rx: 8 }, pg);
+      var pt = el("text", { x: px + w / 2, y: n.y + 3.5, "text-anchor": "middle" }, pg); pt.textContent = n.pills[i];
+      px -= 4;
+    }
+  }
+  var tt = el("title", {}, g); tt.textContent = n.name + ": " + plain(n.what);
+  g.addEventListener("click", function () { select(n.id); });
+  g.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(n.id); } });
+  nodeEls[n.id] = g;
+});
+
+/* ---------- interaction ---------- */
+var state = { sel: D.meta.start || PARTS[0].id, flow: null, step: -1 };
+var pathEls = {}, labelEls = {}, currentEdge = null;
+var panel = $("#panel");
+function nameOf(id) { return byId[id].name; }
+function lclass(l) { return l.status === "planned" ? "planned" : l.public ? "pub" : ""; }
+function labelFor(l, pts) {
+  var best = 0, bi = 0;
+  for (var i = 0; i < pts.length - 1; i++) { var len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (len > best) { best = len; bi = i; } }
+  var a = pts[bi], b = pts[bi + 1], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, g = el("g", { "class": "lbl" }, gLabels), t;
+  if (Math.abs(b[1] - a[1]) > Math.abs(b[0] - a[0]) * 2) t = el("text", { x: mx - 6, y: my, "text-anchor": "middle", transform: "rotate(-90 " + (mx - 6) + " " + my + ")" }, g);
+  else t = el("text", { x: mx, y: my - 6, "text-anchor": "middle" }, g);
+  t.textContent = l.how; g.style.display = "none"; return g;
+}
+function showEdge(id, on) {
+  if (!pathEls[id]) return;
+  labelEls[id].style.display = on || id === currentEdge ? "" : "none";
+  pathEls[id].classList.toggle("cur", !!on || id === currentEdge);
+}
+function isRel(l, id) { return l.from === id || l.to === id || (byId[id].group && l.to === byId[id].group); }
+function draw() {
+  gWires.textContent = ""; gLabels.textContent = ""; pathEls = {}; labelEls = {};
+  var flow = state.flow ? D.flows.filter(function (f) { return f.id === state.flow; })[0] : null;
+  var steps = flow ? flow.steps : [];
+  var inFlow = {}; steps.forEach(function (s, i) { (inFlow[s[0]] = inFlow[s[0]] || []).push(i + 1); });
+  currentEdge = flow && state.step >= 0 && steps[state.step] ? steps[state.step][0] : null;
+  var related = {}, gBadges = el("g", {}, gLabels);
+  LINKS.forEach(function (l) {
+    var hi = flow ? !!inFlow[l.id] : (state.sel && isRel(l, state.sel));
+    if (hi) { related[l.from] = 1; related[l.to] = 1; }
+    var pts = pointsOf(l), d = "M" + pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" L");
+    var kind = (l.status === "off" || l.status === "optional") ? "off" : (l.kind || "direct");
+    var cls = "wire " + kind + (l.public ? " pub" : "") + (l.status === "planned" ? " planned" : "") + (hi ? " hi" : " dim");
+    var mk = hi ? (l.status === "planned" ? "planned" : l.public ? "pub" : kind === "off" ? "off" : "hi") : "base";
+    pathEls[l.id] = el("path", { d: d, "class": cls, "marker-end": "url(#mk-" + mk + ")" }, gWires);
+    var hit = el("path", { d: d, "class": "hit" }, gWires);
+    var ht = el("title", {}, hit); ht.textContent = nameOf(l.from) + " → " + nameOf(l.to) + ": " + l.how + " · " + plain(l.what);
+    hit.addEventListener("mouseenter", function () { showEdge(l.id, true); });
+    hit.addEventListener("mouseleave", function () { showEdge(l.id, false); });
+    labelEls[l.id] = labelFor(l, pts);
+    if (flow && inFlow[l.id]) {
+      var a = pts[1], b = pts[2] || pts[1], bx = (a[0] + b[0]) / 2, by = (a[1] + b[1]) / 2;
+      var g = el("g", { "class": "badge " + lclass(l) }, gBadges), label = inFlow[l.id].join("·");
+      el("circle", { cx: bx, cy: by, r: label.length > 2 ? 13 : 10 }, g);
+      var bt = el("text", { x: bx, y: by }, g); bt.textContent = label;
+    }
+  });
+  if (currentEdge) showEdge(currentEdge, true);
+  PARTS.forEach(function (n) {
+    var g = nodeEls[n.id];
+    var dim = !related[n.id] && n.id !== state.sel && !(n.group && related[n.group]);
+    if (flow) dim = !related[n.id] && !(n.group && related[n.group]);
+    g.classList.toggle("dim", dim);
+    g.classList.toggle("sel", !flow && n.id === state.sel);
+    g.setAttribute("aria-pressed", !flow && n.id === state.sel ? "true" : "false");
+  });
+  renderPanel(flow, steps);
+}
+function renderPanel(flow, steps) {
+  if (flow) {
+    var h = '<div><div class="kind" style="color:var(--accent)">Flow</div><h3>' + esc(flow.name) + "</h3><p>" + steps.length + ' steps. Click a step to see its line on the map.</p><div class="stepnav"><button type="button" class="btn" id="prev">Previous</button><button type="button" class="btn" id="next">Next</button><button type="button" class="btn" id="clear">Back to the parts</button></div></div><div class="links"><ol class="steps-list">';
+    steps.forEach(function (s, i) {
+      var l = LINKS.filter(function (x) { return x.id === s[0]; })[0];
+      h += '<li data-i="' + i + '" class="' + lclass(l) + '"' + (i === state.step ? ' aria-current="true"' : "") + ' tabindex="0"><span>' + md(s[1]) + '<span class="how">' + esc(nameOf(l.from)) + " → " + esc(nameOf(l.to)) + " · " + esc(l.how) + "</span></span></li>";
+    });
+    panel.innerHTML = h + "</ol></div>";
+    panel.querySelectorAll(".steps-list li").forEach(function (li) {
+      var go = function () { state.step = +li.getAttribute("data-i"); draw(); };
+      li.addEventListener("click", go);
+      li.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+    });
+    $("#prev").addEventListener("click", function () { state.step = Math.max(0, state.step - 1); draw(); });
+    $("#next").addEventListener("click", function () { state.step = Math.min(steps.length - 1, state.step + 1); draw(); });
+    $("#clear").addEventListener("click", function () { setFlow(null); });
+    return;
+  }
+  var n = byId[state.sel];
+  var outs = LINKS.filter(function (l) { return l.from === n.id; });
+  var ins = LINKS.filter(function (l) { return l.to === n.id || (n.group && l.to === n.group); });
+  var h2 = '<div><div class="kind" style="color:' + ownColor(n.owner) + '">' + esc(ownName(n.owner)) + (n.status && n.status !== "running" ? " · " + esc(n.status) : "") + "</div><h3>" + esc(n.name) + "</h3><p>" + md(n.what) + "</p><dl>";
+  [["Code", "code"], ["Address", "address"], ["Ports", "ports"], ["Runs as", "runs"]].forEach(function (f) { if (n[f[1]]) h2 += "<dt>" + f[0] + "</dt><dd>" + md(n[f[1]]) + "</dd>"; });
+  if (n.src) h2 += "<dt>From</dt><dd>" + n.src.map(function (s) { return "<code>" + esc(s) + "</code>"; }).join(" ") + "</dd>";
+  h2 += '</dl></div><div class="links">';
+  function list(title, arr, other) {
+    if (!arr.length) return "";
+    return "<h4>" + title + "</h4><ul>" + arr.map(function (l) {
+      var o = l[other], target = grpById[o] ? PARTS.filter(function (p) { return p.group === o; })[0].id : o;
+      return '<li data-edge="' + l.id + '"><button type="button" class="go" data-go="' + target + '">' + esc(nameOf(o)) + '</button> <span class="how">' + esc(l.how) + "</span><br>" + md(l.what) +
+        (l.when && l.when !== "always" ? ' <span class="how">(' + esc(l.when) + ")</span>" : "") + (l.status && l.status !== "running" ? ' <span class="tag ' + esc(l.status) + '">' + esc(l.status) + "</span>" : "") + "</li>";
+    }).join("") + "</ul>";
+  }
+  panel.innerHTML = h2 + list("Needs, calls or writes to", outs, "to") + list("Is used by", ins, "from") + "</div>";
+  panel.querySelectorAll("button.go").forEach(function (b) { b.addEventListener("click", function () { select(b.getAttribute("data-go")); }); });
+  panel.querySelectorAll("li[data-edge]").forEach(function (li) {
+    var id = li.getAttribute("data-edge");
+    li.addEventListener("mouseenter", function () { showEdge(id, true); });
+    li.addEventListener("mouseleave", function () { showEdge(id, false); });
+    li.addEventListener("focusin", function () { showEdge(id, true); });
+    li.addEventListener("focusout", function () { showEdge(id, false); });
+  });
+}
+function select(id) { state.sel = id; state.flow = null; state.step = -1; syncFlows(); draw(); }
+function setFlow(id) { state.flow = id; state.step = id ? 0 : -1; syncFlows(); draw(); }
+var flowBox = $("#flows");
+(D.flows || []).forEach(function (f) {
+  var b = document.createElement("button");
+  b.type = "button"; b.textContent = f.name; b.setAttribute("data-flow", f.id); b.setAttribute("aria-pressed", "false");
+  b.addEventListener("click", function () { setFlow(state.flow === f.id ? null : f.id); });
+  flowBox.appendChild(b);
+});
+function syncFlows() { if (flowBox) flowBox.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-flow") === state.flow ? "true" : "false"); }); }
+
+/* ---------- connections table ---------- */
+var filter = $("#filter"), tbody = $("#conn tbody");
+filter.innerHTML = '<option value="all">every part</option>' + PARTS.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (n) { return '<option value="' + n.id + '">' + esc(n.name) + "</option>"; }).join("");
+function renderTable() {
+  var f = filter.value;
+  tbody.innerHTML = LINKS.filter(function (l) { return f === "all" || isRel(l, f); }).map(function (l) {
+    var tags = (l.public ? '<span class="tag red">internet</span>' : "") + (l.kind === "via" ? '<span class="tag">' + esc(T.via || "through the edge") + "</span>" : "") + (l.kind === "hairpin" ? '<span class="tag red">out and back in</span>' : "") + (l.status && l.status !== "running" ? '<span class="tag ' + esc(l.status) + '">' + esc(l.status) + "</span>" : "");
+    return "<tr><td>" + esc(nameOf(l.from)) + "</td><td>" + esc(nameOf(l.to)) + '</td><td class="mono">' + esc(l.how) + "</td><td>" + md(l.what) + (tags ? "<br>" + tags : "") + "</td><td>" + md(l.auth || "-") + "</td><td>" + esc(l.when || "") + "</td></tr>";
+  }).join("");
+}
+filter.addEventListener("change", renderTable);
+renderTable();
+draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mailcow architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* sad-render: generic renderer for *.sad.yaml. No facts live in this file. */
+:root {
+  --bg:#f4f7f7; --surface:#fff; --fg:#16242a; --mute:#56676e; --line:#d6e0e2; --soft:#e8f0f2;
+  --brand:#1d4e5f; --brand-ink:#fff; --accent:#1d4e5f; --red:#c8102e; --red-soft:#fbe6ea;
+  --ok:#2f7a4b; --ok-soft:#e3f2e8; --warn:#8a5a00; --warn-soft:#fbf0d9; --wire:#b9c7cb; --hi:#1d4e5f;
+  --new:#6b46c1; --band:#eef3f4;
+  --font:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#0e1518; --surface:#152126; --fg:#e4edef; --mute:#97a9af; --line:#27383e; --soft:#1a2b31;
+  --brand:#13323d; --brand-ink:#f1f7f8; --accent:#8fd0e0; --red:#ff7a8c; --red-soft:#3b1b22;
+  --ok:#7fcf98; --ok-soft:#17301f; --warn:#e6b65c; --warn-soft:#33270f; --wire:#34474e; --hi:#a9dfec;
+  --new:#b9a2f3; --band:#121d21; color-scheme:dark; } }
+* { box-sizing:border-box; }
+body { background:var(--bg); color:var(--fg); font:15px/1.6 var(--font); margin:0; }
+a { color:var(--accent); text-underline-offset:.18em; }
+code { font-family:var(--mono); font-size:.88em; background:var(--soft); padding:1px 5px; border-radius:4px; overflow-wrap:anywhere; }
+h1,h2,h3 { text-wrap:balance; letter-spacing:-.015em; }
+h2 { font-size:26px; line-height:1.2; margin:0 0 8px; }
+h3 { font-size:18px; margin:28px 0 8px; }
+p { margin:0 0 12px; max-width:72ch; }
+.wrap { max-width:1320px; margin:0 auto; padding-left:max(16px,env(safe-area-inset-left,0px)); padding-right:max(16px,env(safe-area-inset-right,0px)); }
+:focus-visible { outline:3px solid var(--red); outline-offset:2px; border-radius:4px; }
+.hero { background:var(--brand); color:var(--brand-ink); }
+.hero .wrap { padding-block:36px 30px; }
+.hero h1 { font-size:clamp(28px,4vw,42px); line-height:1.1; margin:0 0 12px; }
+.hero p { color:color-mix(in srgb,var(--brand-ink) 82%,transparent); max-width:70ch; }
+.facts { display:flex; flex-wrap:wrap; gap:8px 10px; margin-top:16px; padding:0; list-style:none; }
+.facts li { border:1px solid color-mix(in srgb,var(--brand-ink) 35%,transparent); border-radius:999px; padding:4px 12px; font-size:13px; }
+.facts code { background:transparent; color:inherit; }
+nav.jump { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:18px; font-size:14px; }
+nav.jump a { color:var(--brand-ink); font-weight:600; }
+section { padding-block:40px 8px; }
+.lead { color:var(--mute); max-width:80ch; }
+.controls { margin:16px 0 12px; }
+.lbl-up { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); display:block; margin-bottom:6px; }
+.seg { display:flex; flex-wrap:wrap; gap:6px; }
+.seg button,.btn { font:500 13.5px/1 var(--font); border:1px solid var(--line); background:var(--surface); color:var(--fg); padding:8px 12px; border-radius:8px; cursor:pointer; }
+.seg button:hover,.btn:hover { border-color:var(--accent); }
+.seg button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+.mapbox { background:var(--surface); border:1px solid var(--line); border-radius:12px; overflow-x:auto; }
+svg#mapsvg { display:block; width:100%; min-width:1060px; height:auto; font-family:var(--font); }
+.legend { display:flex; flex-wrap:wrap; gap:6px 20px; font-size:13px; color:var(--mute); margin:10px 2px 0; }
+.legend i { display:inline-block; width:30px; height:0; border-top:2px solid var(--hi); vertical-align:middle; margin-right:6px; }
+.legend i.via { border-top-style:dashed; } .legend i.files { border-top-style:dotted; }
+.legend i.pub { border-color:var(--red); } .legend i.planned { border-color:var(--new); }
+.legend i.off { border-color:var(--wire); border-top-style:dotted; }
+.legend .sw { display:inline-block; width:14px; height:14px; border-radius:4px; border:2px solid; vertical-align:-2px; margin-right:6px; }
+.legend.owners { color:var(--fg); margin-top:12px; }
+.band { fill:var(--band); }
+.bandtitle { fill:var(--mute); font-size:11.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+.node rect.box { fill:var(--surface); stroke-width:1.6; }
+.node text.t { fill:var(--fg); font-size:13px; font-weight:600; }
+.node text.s { fill:var(--mute); font-size:11px; }
+.node { cursor:pointer; transition:opacity .15s; }
+.node:focus { outline:none; }
+.node:focus-visible rect.box,.node.sel rect.box { stroke-width:3; }
+.node.dim { opacity:.28; }
+.node.st-off rect.box,.node.st-optional rect.box { stroke-dasharray:3 3; }
+.pill rect { fill:var(--red-soft); stroke:var(--red); stroke-width:1; }
+.pill text { fill:var(--red); font-size:10px; font-family:var(--mono); font-weight:500; }
+.grp { fill:none; stroke:var(--mute); stroke-dasharray:5 4; stroke-width:1.2; }
+.note { fill:var(--mute); font-size:11px; }
+.wire { fill:none; stroke:var(--wire); stroke-width:1.3; transition:opacity .15s; }
+.wire.via { stroke-dasharray:6 4; } .wire.files { stroke-dasharray:2 3; } .wire.hairpin { stroke-dasharray:8 3 2 3; } .wire.off { stroke-dasharray:2 4; }
+.wire.dim { opacity:.15; }
+.wire.hi { stroke:var(--hi); stroke-width:2.2; } .wire.hi.pub { stroke:var(--red); } .wire.hi.planned { stroke:var(--new); } .wire.hi.off { stroke:var(--mute); }
+.wire.cur { stroke-width:3.6; }
+.hit { fill:none; stroke:transparent; stroke-width:12; pointer-events:stroke; }
+.mk-base { fill:var(--wire); } .mk-hi { fill:var(--hi); } .mk-pub { fill:var(--red); } .mk-planned { fill:var(--new); } .mk-off { fill:var(--mute); }
+.lbl text { font-size:10.5px; font-family:var(--mono); fill:var(--fg); paint-order:stroke; stroke:var(--surface); stroke-width:4px; stroke-linejoin:round; }
+.badge circle { fill:var(--hi); } .badge.pub circle { fill:var(--red); } .badge.planned circle { fill:var(--new); }
+.badge text { fill:var(--surface); font-size:10.5px; font-weight:700; text-anchor:middle; dominant-baseline:central; }
+.panel { margin-top:14px; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px 20px; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr); gap:8px 32px; }
+.panel h3 { margin:0 0 6px; font-size:20px; }
+.kind { font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+.panel dl { margin:8px 0 0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; font-size:13.5px; }
+.panel dt { color:var(--mute); } .panel dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.links h4 { margin:0 0 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+.links ul { list-style:none; margin:0 0 14px; padding:0; }
+.links li { padding:7px 0; border-top:1px solid var(--line); font-size:13.5px; }
+.links li:first-child { border-top:0; }
+button.go { font:600 13.5px var(--font); color:var(--accent); background:none; border:0; padding:0; cursor:pointer; text-decoration:underline; text-underline-offset:.18em; }
+.how { font-family:var(--mono); font-size:12px; color:var(--mute); }
+.steps-list { margin:0; padding:0; list-style:none; counter-reset:s; }
+.steps-list li { counter-increment:s; display:grid; grid-template-columns:28px minmax(0,1fr); gap:10px; padding:8px 6px; border-radius:8px; cursor:pointer; font-size:14px; border:0; }
+.steps-list li::before { content:counter(s); width:24px; height:24px; border-radius:50%; background:var(--hi); color:var(--surface); font-size:12px; font-weight:700; display:grid; place-items:center; }
+.steps-list li.pub::before { background:var(--red); } .steps-list li.planned::before { background:var(--new); }
+.steps-list li[aria-current="true"] { background:var(--soft); }
+.steps-list .how { display:block; }
+.stepnav { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.stages { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; margin:14px 0 6px; counter-reset:st; }
+.stage { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:12px 14px; counter-increment:st; min-width:0; }
+.stage h4 { margin:0 0 6px; font-size:14.5px; display:flex; gap:8px; align-items:baseline; }
+.stage h4::before { content:counter(st); font:700 12px var(--mono); color:var(--accent); }
+.stage p,.stage ul { font-size:13.5px; color:var(--mute); margin:0; } .stage ul { padding-left:18px; }
+.callout { border:1px solid color-mix(in srgb,var(--warn) 40%,transparent); background:var(--warn-soft); border-radius:10px; padding:12px 16px; margin:12px 0; max-width:90ch; font-size:14px; }
+.tablebox { overflow-x:auto; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+table { border-collapse:collapse; width:100%; font-size:13.5px; }
+th,td { text-align:left; vertical-align:top; padding:9px 12px; border-top:1px solid var(--line); }
+thead th { border-top:0; font-size:12px; letter-spacing:.05em; text-transform:uppercase; color:var(--mute); background:var(--soft); position:sticky; top:0; }
+td.mono { font-family:var(--mono); font-size:12.5px; white-space:nowrap; }
+.chain td:first-child { white-space:nowrap; font-weight:600; }
+.tag { display:inline-block; font:600 11px var(--mono); padding:1px 7px; border-radius:999px; background:var(--soft); color:var(--accent); margin:1px 4px 1px 0; white-space:nowrap; }
+.tag.red { background:var(--red-soft); color:var(--red); } .tag.planned { color:var(--new); } .tag.off { color:var(--mute); }
+select { font:14px var(--font); padding:7px 10px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--fg); max-width:100%; }
+.twin { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:16px 0; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px 20px; min-width:0; }
+.card h3 { margin:2px 0 8px; } .card .who { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+.card dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 14px; margin:10px 0 0; font-size:14px; }
+.card dt { font-weight:600; } .card dd { margin:0; }
+ul.plain { list-style:none; margin:0; padding:0; font-size:14px; }
+ul.plain li { padding:6px 0; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:2px 10px; }
+ul.plain li:first-child { border-top:0; } ul.plain li span { color:var(--mute); }
+.small { font-size:13.5px; color:var(--mute); margin-top:10px; }
+.stack { display:grid; gap:6px; margin:16px 0; }
+.layer { display:grid; grid-template-columns:190px minmax(0,1.4fr) minmax(0,1fr); gap:6px 22px; background:var(--surface); border:1px solid var(--line); border-left-width:6px; border-radius:10px; padding:12px 16px; }
+.layer .lname b { display:block; font-size:16px; } .layer .lname span { font-size:12.5px; color:var(--mute); }
+.layer h4 { margin:0 0 2px; font-size:11.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--mute); }
+.layer p { margin:0; font-size:14px; }
+ul.ticks { margin:0; padding-left:18px; font-size:14px; } ul.ticks li { margin:6px 0; }
+.sources { font-size:13px; color:var(--mute); columns:2 360px; column-gap:32px; padding-left:18px; }
+.sources li { margin:3px 0; break-inside:avoid; overflow-wrap:anywhere; }
+footer { color:var(--mute); font-size:13px; padding-block:32px 48px; }
+@media (max-width:820px) { .twin,.panel { grid-template-columns:minmax(0,1fr); } .layer { grid-template-columns:minmax(0,1fr); } }
+@media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<header class="hero"><div class="wrap" id="hero"></div></header>
+<main id="main"></main>
+<footer><div class="wrap" id="foot"></div></footer>
+<script>
+(function () {
+"use strict";
+var D = {"meta": {"title": "mailcow architecture", "summary": "How mailcow-dockerized runs on one host. Every container, what it gives and needs, in which order Docker Compose brings them up, and how mail, web and admin traffic flows between them.", "date": "2026-12-02", "commits": {"mailcow-dockerized": "4721f2e"}, "start": "postfix", "footer": "Made from the mailcow-dockerized repository.", "facts": ["**1 host**, one Compose project, network `mailcow-network` 172.22.1.0/24", "**19 containers**, 12 named volumes", "**4 doors**: :80/:443 nginx, :25/:465/:587 postfix, IMAP/POP/Sieve dovecot, :22 ssh", "**3 containers** talk to the Docker socket (dockerapi, ofelia; watchdog through dockerapi)", "From the repository, **2 Dec 2026** (`4721f2e`)"]}, "text": {"via": "through nginx", "map_lead": "Columns go from the internet on the left to data and Docker on the right. The colour says whose image it is. Click a part to see what it needs and who needs it (point at a line to see how they talk), or pick a flow to follow one task step by step.", "bringup": "Bringing it up", "order_lead": "`generate_config.sh` writes `mailcow.conf`, then `docker compose up -d` starts the containers in the order their `depends_on` allows.", "running": "In the stack", "gaps": "Worth knowing", "status_lead": "What every install runs, what can be switched off, and every way into the admin side."}, "owners": {"mc": {"name": "mailcow image (ghcr.io/mailcow)", "color": "#1d4e5f"}, "oss": {"name": "upstream image", "color": "#3a6ea5"}, "host": {"name": "the host", "color": "#8a6326"}, "out": {"name": "outside, not ours", "color": "#5f6f75", "dashed": true}}, "columns": [{"id": "out", "name": "Outside"}, {"id": "doors", "name": "Doors in"}, {"id": "mail", "name": "Mail filtering"}, {"id": "apps", "name": "Web apps and jobs"}, {"id": "data", "name": "Data and Docker"}], "parts": [{"id": "mta", "name": "Other mail servers", "sub": "the internet's MTAs", "owner": "out", "column": "out", "order": 1, "what": "Deliver mail to the host on port 25 and receive what postfix sends out.", "address": "anywhere", "src": ["docker-compose.yml"]}, {"id": "clients", "name": "Mail apps", "sub": "Thunderbird, phones, Outlook", "owner": "out", "column": "out", "order": 2, "what": "Send mail with submission (465, 587), read with IMAP or POP3, manage filters with ManageSieve.", "src": ["docker-compose.yml"]}, {"id": "browser", "name": "Browsers", "sub": "users, domain admins, admins", "owner": "out", "column": "out", "order": 3, "what": "Open the mailcow UI, SOGo webmail, the API and autodiscover at `https://MAILCOW_HOSTNAME`.", "src": ["data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "guest", "name": "External guest", "sub": "any mail and calendar app", "owner": "out", "column": "out", "order": 3.5, "what": "Someone outside mailcow. Gets invitations as mail (iMIP, a `text/calendar` part) and answers Accept / Decline from their own calendar app, which sends a reply mail back.", "src": ["data/conf/sogo/sogo.conf"]}, {"id": "le", "name": "Let's Encrypt", "sub": "ACME CA", "owner": "out", "column": "out", "order": 4, "what": "Issues the certificate for `MAILCOW_HOSTNAME` and the extra names (autodiscover, autoconfig, `ADDITIONAL_SAN`). Checks the HTTP-01 challenge on port 80, or DNS-01 when `ACME_DNS_CHALLENGE` is set.", "src": ["data/Dockerfiles/acme/acme.sh", "data/Dockerfiles/acme/obtain-certificate.sh"]}, {"id": "dns", "name": "Public DNS, RBLs", "sub": "root servers, Spamhaus, MTA-STS", "owner": "out", "column": "out", "order": 5, "what": "unbound resolves recursively from the root, so DNS blocklists see the host's own IP, not a shared resolver's.", "src": ["data/conf/unbound/unbound.conf"]}, {"id": "zone", "name": "Your DNS zone", "sub": "at your DNS provider", "owner": "out", "column": "out", "order": 4.5, "what": "The records of every mail domain: A/AAAA for MAILCOW_HOSTNAME, MX, SPF, DKIM (`dkim._domainkey`), DMARC, autodiscover/autoconfig CNAME and SRV, TLSA for DANE. mailcow does not write them; it proposes them in the DNS check page and verifies them.", "src": ["data/web/inc/ajax/dns_diagnostics.php"]}, {"id": "registries", "name": "Registries, mailcow checks", "sub": "ghcr.io, Docker Hub, checks.mailcow.email", "owner": "out", "column": "out", "order": 6, "what": "Images come from ghcr.io/mailcow and Docker Hub. ClamAV signatures come from the ClamAV mirrors. The watchdog can ask `checks.mailcow.email` to test the host from outside.", "src": ["docker-compose.yml", "data/Dockerfiles/watchdog/watchdog.sh", "data/Dockerfiles/clamd/clamd.sh"]}, {"id": "admin", "name": "Admin", "sub": "ssh, browser, DNS provider", "owner": "out", "column": "out", "order": 7, "what": "Logs in over ssh to run `generate_config.sh`, `update.sh`, `docker compose` and the backup helper. Creates the DNS records the mailcow UI proposes, by hand, at the domain's DNS provider.", "src": ["generate_config.sh", "update.sh", "helper-scripts/backup_and_restore.sh"]}, {"id": "nginx", "name": "nginx", "sub": "TLS, routing, internal endpoints", "owner": "mc", "column": "doors", "order": 1, "pills": [":80", ":443"], "lines": ["UI, API, SOGo, rspamd UI", "autodiscover, MTA-STS", ":9081 rspamd pipe (internal)", ":9082 auth check (internal)"], "what": "The only web door. Serves the PHP UI and API through php-fpm, proxies SOGo and the rspamd UI, answers ACME challenges from files. Inside the network it also listens on 9081 (rspamd's metadata exporter posts quarantine and rate-limit events) and 9082 (dovecot asks it to verify passwords).", "code": "data/conf/nginx/templates, image nginx-mailcow", "address": "https://MAILCOW_HOSTNAME, ADDITIONAL_SERVER_NAMES", "ports": "HTTP_PORT 80, HTTPS_PORT 443 (HTTP_BIND / HTTPS_BIND)", "runs": "ghcr.io/mailcow/nginx:1.30.7-1", "src": ["docker-compose.yml", "data/conf/nginx/templates/sites-default.conf.j2", "data/conf/nginx/templates/nginx.conf.j2"]}, {"id": "postfix", "name": "postfix", "sub": "SMTP in and out", "owner": "mc", "column": "doors", "order": 2, "pills": [":25", ":465", ":587"], "lines": ["milter → rspamd :9900", "LMTP → dovecot :24", ":588 for SOGo (internal)"], "what": "Receives mail on 25, takes submission on 465 and 587 (passwords checked by dovecot), hands every message to rspamd as a milter, then delivers local mail to dovecot over LMTP and sends the rest out. Looks up domains, mailboxes and sender rights in MySQL.", "code": "data/conf/postfix", "ports": "SMTP_PORT 25, SMTPS_PORT 465, SUBMISSION_PORT 587; 588 inside", "runs": "ghcr.io/mailcow/postfix:3.10.13-1", "src": ["docker-compose.yml", "data/conf/postfix/main.cf", "data/conf/postfix/master.cf"]}, {"id": "dovecot", "name": "dovecot", "sub": "IMAP, POP3, Sieve, LMTP, SASL", "owner": "mc", "column": "doors", "order": 3, "pills": [":143", ":993", ":110", ":995", ":4190"], "lines": ["LMTP :24, SASL :10001 (internal)", "doveadm 127.0.0.1:19991"], "what": "Stores and serves the mailboxes. Takes delivery from postfix (LMTP), checks SMTP passwords for postfix (SASL), runs Sieve filters, full-text search, imapsync jobs and quarantine notifications. Passwords are verified by a Lua script that asks nginx's internal :9082 endpoint (mailcowauth.php).", "code": "data/conf/dovecot", "ports": "IMAP_PORT 143, IMAPS_PORT 993, POP_PORT 110, POPS_PORT 995, SIEVE_PORT 4190, DOVEADM_PORT 127.0.0.1:19991", "runs": "ghcr.io/mailcow/dovecot:2.3.21.1-5, fixed IP .250", "src": ["docker-compose.yml", "data/conf/dovecot/dovecot.conf", "data/conf/dovecot/auth/passwd-verify.lua"]}, {"id": "sshd", "name": "sshd", "sub": "the host's own door", "owner": "host", "column": "doors", "order": 3.5, "pills": [":22"], "what": "The host's OpenSSH. Not configured by mailcow, but every install, update and backup goes through it. netfilter's bans cover mail and web logins, not ssh.", "src": ["update.sh", "generate_config.sh"]}, {"id": "netfilter", "name": "netfilter", "sub": "fail2ban-like bans", "owner": "mc", "column": "doors", "order": 4, "what": "Bans IPs after failed logins. Listens on redis for failed-login events (`F2B_CHANNEL`) and writes iptables/nftables rules on the host. Runs privileged in the host's network namespace.", "runs": "ghcr.io/mailcow/netfilter:1.67, privileged, network_mode: host", "src": ["docker-compose.yml", "data/Dockerfiles/netfilter/main.py"]}, {"id": "rspamd", "name": "rspamd", "sub": "spam, DKIM, rate limits", "owner": "mc", "column": "mail", "order": 1, "lines": ["milter :9900", "web UI :11334"], "what": "Scores every message postfix hands over, signs outgoing mail with DKIM, applies rate limits and greylisting. Asks clamd and olefy about attachments, keeps statistics in redis and reports quarantine and rate-limit hits to nginx :9081.", "code": "data/conf/rspamd", "ports": "9900 (milter), 11334 (UI, through nginx /rspamd)", "runs": "ghcr.io/mailcow/rspamd:4.2.3-2", "src": ["docker-compose.yml", "data/conf/rspamd/local.d/metadata_exporter.conf", "data/conf/rspamd/local.d/antivirus.conf"]}, {"id": "clamd", "name": "clamd", "sub": "ClamAV virus scan", "owner": "mc", "column": "mail", "order": 2, "status": "optional", "what": "Virus scanner for rspamd. Off with `SKIP_CLAMD=y`. Needs about 1 GB RAM for its signatures.", "ports": "3310 inside", "runs": "ghcr.io/mailcow/clamd:1.4.7-1", "src": ["docker-compose.yml", "data/conf/rspamd/local.d/antivirus.conf", "data/Dockerfiles/clamd/clamd.sh"]}, {"id": "olefy", "name": "olefy", "sub": "Office macro check", "owner": "mc", "column": "mail", "order": 3, "status": "optional", "what": "Checks Office attachments for VBA macros with oletools, for rspamd. Off with `SKIP_OLEFY=y`.", "ports": "10055 inside", "runs": "ghcr.io/mailcow/olefy:1.16", "src": ["docker-compose.yml", "data/Dockerfiles/rspamd/docker-entrypoint.sh", "data/Dockerfiles/olefy/olefy.py"]}, {"id": "tlspol", "name": "postfix-tlspol", "sub": "MTA-STS / DANE policy", "owner": "mc", "column": "mail", "order": 4, "what": "Tells postfix which TLS policy to use for each destination (MTA-STS, DANE) and reports TLS-RPT.", "ports": "8642 inside (socketmap)", "runs": "ghcr.io/mailcow/postfix-tlspol:1.14.5", "src": ["docker-compose.yml", "data/conf/postfix/main.cf"]}, {"id": "unbound", "name": "unbound", "sub": "recursive DNS for the stack", "owner": "mc", "column": "mail", "order": 5, "what": "The DNS resolver of 11 containers (their `dns:` points at 172.22.1.254). Validates DNSSEC, which DANE needs. Several services wait for it to be healthy.", "runs": "ghcr.io/mailcow/unbound:1.26.2-1, fixed IP .254", "src": ["docker-compose.yml", "data/conf/unbound/unbound.conf"]}, {"id": "phpfpm", "name": "php-fpm", "sub": "mailcow UI and API", "owner": "mc", "column": "apps", "order": 1, "lines": ["FastCGI :9001 / :9002", "mailcowauth.php"], "what": "The mailcow web UI and REST API (`/api/v1`, `API_KEY`, `API_ALLOW_FROM`). Also answers dovecot's password checks (mailcowauth.php) and publishes failed logins for netfilter. Controls containers through dockerapi. Hourly jobs (identity sync, group grants, imapsync OAuth refresh) are run by ofelia.", "code": "data/web", "runs": "ghcr.io/mailcow/phpfpm:8.2.36-1", "src": ["docker-compose.yml", "data/web/inc/functions.docker.inc.php", "data/conf/dovecot/auth/mailcowauth.php"]}, {"id": "sogo", "name": "SOGo", "sub": "webmail, CalDAV, CardDAV, EAS", "owner": "mc", "column": "apps", "order": 2, "status": "optional", "what": "Webmail, calendars, contacts and ActiveSync. Reads mail over IMAP from dovecot, sends through postfix's internal port 588. Off with `SKIP_SOGO=y`.", "ports": "20000 inside (through nginx /SOGo)", "runs": "ghcr.io/mailcow/sogo:5.12.13-1, fixed IP .248", "src": ["docker-compose.yml", "data/Dockerfiles/sogo/bootstrap-sogo.sh", "data/conf/sogo/sogo.conf"]}, {"id": "acme", "name": "acme", "sub": "certificates", "owner": "mc", "column": "apps", "order": 3, "what": "Gets and renews the certificate from Let's Encrypt, writes it to `data/assets/ssl`, then asks dockerapi to reload nginx, dovecot and postfix. Off with `SKIP_LETS_ENCRYPT=y` (then the self-signed one stays).", "runs": "ghcr.io/mailcow/acme:1.99", "src": ["docker-compose.yml", "data/Dockerfiles/acme/acme.sh", "data/Dockerfiles/acme/reload-configurations.sh"]}, {"id": "watchdog", "name": "watchdog", "sub": "health checks, restarts", "owner": "mc", "column": "apps", "order": 4, "what": "Checks every service with thresholds (`*_THRESHOLD`), restarts the broken one through dockerapi, notifies by mail or webhook. Optional external check by checks.mailcow.email.", "runs": "ghcr.io/mailcow/watchdog:2.13", "src": ["docker-compose.yml", "data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "ofelia", "name": "ofelia", "sub": "cron for containers", "owner": "oss", "column": "apps", "order": 5, "what": "Runs the scheduled jobs defined as `ofelia.job-exec.*` labels inside php-fpm, SOGo and dovecot (imapsync, quarantine mails, maildir GC, SOGo backup, FTS). Talks to the Docker socket directly.", "runs": "mcuadros/ofelia:latest", "src": ["docker-compose.yml"]}, {"id": "mysql", "name": "MariaDB", "sub": "domains, mailboxes, settings", "owner": "oss", "column": "data", "order": 1, "what": "The configuration database. postfix, dovecot, SOGo and acme reach it through the shared socket volume `mysql-socket-vol-1`; php-fpm too. Published on 127.0.0.1:13306.", "ports": "SQL_PORT 127.0.0.1:13306", "runs": "mariadb:10.11, volume mysql-vol-1", "src": ["docker-compose.yml"]}, {"id": "redis", "name": "redis", "sub": "cache, stats, bans, sessions", "owner": "oss", "column": "data", "order": 2, "what": "rspamd statistics and rate limits, php-fpm sessions and settings, netfilter's ban list and `F2B_CHANNEL`, dockerapi's container stats. Password `REDISPASS`. Published on 127.0.0.1:7654.", "ports": "REDIS_PORT 127.0.0.1:7654", "runs": "redis:7.4.12-alpine, fixed IP .249, volume redis-vol-1", "src": ["docker-compose.yml", "data/Dockerfiles/netfilter/main.py"]}, {"id": "memcached", "name": "memcached", "owner": "oss", "column": "data", "order": 3, "what": "SOGo's cache.", "runs": "memcached:alpine", "src": ["docker-compose.yml", "data/conf/sogo/sogo.conf"]}, {"id": "vmail", "name": "Mail storage", "sub": "vmail, index, crypt volumes", "owner": "mc", "column": "data", "order": 4, "what": "`vmail-vol-1` (the mailboxes), `vmail-index-vol-1`, `crypt-vol-1` (mail_crypt keys, also mounted in postfix). The data to back up first, with `helper-scripts/backup_and_restore.sh`.", "src": ["docker-compose.yml", "helper-scripts/backup_and_restore.sh"]}, {"id": "certs", "name": "Certificates", "sub": "data/assets/ssl", "owner": "mc", "column": "data", "order": 5, "what": "A host folder bind-mounted into acme (writes) and nginx, postfix, dovecot, watchdog (read-only).", "src": ["docker-compose.yml"]}, {"id": "dockerapi", "name": "dockerapi", "sub": "small API over the Docker socket", "owner": "mc", "column": "data", "order": 6, "what": "A FastAPI service on https://dockerapi:443 with the Docker socket mounted. php-fpm, acme and watchdog use it to list, restart and exec into containers. It is also the monitoring source of the UI's System page; it reads each container's CPU, memory and network from Docker's stats API and the host's CPU and memory (psutil) and caches them in redis. The socket is mounted `:ro`, which does not limit what the API can do.", "runs": "ghcr.io/mailcow/dockerapi:2.16", "src": ["docker-compose.yml", "data/Dockerfiles/dockerapi/main.py"]}, {"id": "docker", "name": "Docker engine", "sub": "/var/run/docker.sock", "owner": "host", "column": "data", "order": 7, "what": "The host's Docker and its firewall. Runs and restarts every container (`restart: always`), gives the stats the UI shows, and holds the firewall rules netfilter writes. Whoever talks to the socket is root on the host.", "src": ["docker-compose.yml"]}], "links": [{"id": "mta-postfix", "from": "mta", "to": "postfix", "how": "SMTP :25", "what": "Incoming mail", "auth": "none (rspamd and postfix rules decide)", "when": "always", "public": true, "src": ["docker-compose.yml"]}, {"id": "postfix-mta", "from": "postfix", "to": "mta", "how": "SMTP :25", "what": "Outgoing mail, DKIM-signed by rspamd", "auth": "DKIM, SPF, DMARC; TLS per postfix-tlspol", "when": "on send", "src": ["data/conf/postfix/main.cf"]}, {"id": "mta-guest", "from": "mta", "to": "guest", "how": "their mailbox", "what": "The guest's own server delivers the invitation; their calendar app shows Accept / Decline", "auth": "-", "when": "on invitation", "src": ["data/conf/sogo/sogo.conf"]}, {"id": "guest-mta", "from": "guest", "to": "mta", "how": "iMIP reply mail", "what": "Accept or Decline goes back as a mail with a REPLY calendar part", "auth": "-", "when": "on answer", "src": ["data/conf/sogo/sogo.conf"]}, {"id": "clients-postfix", "from": "clients", "to": "postfix", "how": "SMTP :465 / :587", "what": "Mail apps send mail", "auth": "mailbox password or app password (checked by dovecot)", "when": "on send", "public": true, "src": ["docker-compose.yml", "data/conf/postfix/main.cf"]}, {"id": "clients-dovecot", "from": "clients", "to": "dovecot", "how": "IMAP :143/:993, POP3 :110/:995, Sieve :4190", "what": "Read mail, manage filters", "auth": "mailbox password or app password", "when": "always", "public": true, "src": ["docker-compose.yml"]}, {"id": "browser-nginx", "from": "browser", "to": "nginx", "how": "HTTPS :443", "what": "UI, API, SOGo, rspamd UI, autodiscover, MTA-STS", "auth": "per app (UI login, API key, SOGo session)", "when": "always", "public": true, "src": ["docker-compose.yml", "data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "le-nginx", "from": "le", "to": "nginx", "how": "HTTP :80 /.well-known/acme-challenge", "what": "Checks the HTTP-01 challenge", "auth": "challenge token", "when": "issue and renewal", "public": true, "src": ["data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "admin-sshd", "from": "admin", "to": "sshd", "how": "SSH :22", "what": "Log in to install, update, back up", "auth": "host login (not set by mailcow)", "when": "operations", "public": true, "src": ["update.sh", "generate_config.sh"]}, {"id": "sshd-docker", "from": "sshd", "to": "docker", "how": "shell: docker compose, update.sh", "what": "Pull, recreate, restart containers; backup_and_restore.sh", "auth": "root or docker group", "when": "operations", "src": ["update.sh", "helper-scripts/backup_and_restore.sh"]}, {"id": "admin-zone", "from": "admin", "to": "zone", "how": "by hand at the DNS provider", "what": "Creates the records the DNS check page proposes", "auth": "DNS provider login", "when": "per new domain", "public": true, "src": ["data/web/inc/ajax/dns_diagnostics.php"]}, {"id": "mta-zone", "from": "mta", "to": "zone", "how": "DNS", "what": "Finds the MX; checks SPF, DKIM, DMARC, MTA-STS, TLSA before trusting mail", "auth": "-", "when": "every message", "src": ["data/web/inc/ajax/dns_diagnostics.php"]}, {"id": "postfix-rspamd", "from": "postfix", "to": "rspamd", "how": "milter :9900", "what": "Every message in and out: score, reject, greylist, DKIM-sign", "auth": "none (internal network)", "when": "every message", "src": ["data/conf/postfix/main.cf"]}, {"id": "postfix-dovecot-lmtp", "from": "postfix", "to": "dovecot", "how": "LMTP :24", "what": "Delivers local mail into the mailbox", "auth": "none (internal network)", "when": "every local message", "src": ["data/conf/postfix/main.cf"]}, {"id": "postfix-dovecot-sasl", "from": "postfix", "to": "dovecot", "how": "SASL :10001", "what": "Checks submission passwords", "auth": "none (internal network)", "when": "on submission", "src": ["data/conf/postfix/main.cf"]}, {"id": "postfix-tlspol", "from": "postfix", "to": "tlspol", "how": "socketmap :8642", "what": "TLS policy per destination (MTA-STS, DANE)", "auth": "none", "when": "on send", "src": ["data/conf/postfix/main.cf"]}, {"id": "postfix-mysql", "from": "postfix", "to": "mysql", "how": "unix socket (shared volume)", "what": "Domains, mailboxes, aliases, sender rights, TLS overrides", "auth": "DBUSER / DBPASS", "when": "every message", "kind": "files", "src": ["data/conf/postfix/main.cf", "docker-compose.yml"]}, {"id": "postfix-unbound", "from": "postfix", "to": "unbound", "how": "DNS :53", "what": "MX, DANE (TLSA), RBL lookups", "auth": "none", "when": "every message", "src": ["docker-compose.yml"]}, {"id": "rspamd-clamd", "from": "rspamd", "to": "clamd", "how": "clamd :3310", "what": "Virus scan of attachments", "auth": "none", "when": "every message with attachments", "status": "optional", "src": ["data/conf/rspamd/local.d/antivirus.conf"]}, {"id": "rspamd-olefy", "from": "rspamd", "to": "olefy", "how": "TCP :10055", "what": "Office macro check", "auth": "none", "when": "every Office attachment", "status": "optional", "src": ["data/Dockerfiles/rspamd/docker-entrypoint.sh"]}, {"id": "rspamd-redis", "from": "rspamd", "to": "redis", "how": "redis :6379", "what": "Bayes statistics, rate limits, greylisting, history", "auth": "REDISPASS", "when": "every message", "src": ["docker-compose.yml"]}, {"id": "rspamd-nginx", "from": "rspamd", "to": "nginx", "how": "HTTP :9081 pipe.php", "what": "Quarantine and rate-limit events to the mailcow side", "auth": "none (internal port)", "when": "on quarantine or rate limit", "src": ["data/conf/rspamd/local.d/metadata_exporter.conf"]}, {"id": "rspamd-unbound", "from": "rspamd", "to": "unbound", "how": "DNS :53", "what": "RBL, SPF, DKIM, DMARC lookups", "auth": "none", "when": "every message", "src": ["docker-compose.yml"]}, {"id": "unbound-dns", "from": "unbound", "to": "dns", "how": "DNS :53 (recursive)", "what": "Resolves from the root with DNSSEC", "auth": "DNSSEC validation", "when": "on lookup", "src": ["data/conf/unbound/unbound.conf"]}, {"id": "dovecot-vmail", "from": "dovecot", "to": "vmail", "how": "files", "what": "Mailboxes, indexes, mail_crypt keys", "auth": "-", "when": "always", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "dovecot-mysql", "from": "dovecot", "to": "mysql", "how": "unix socket (shared volume)", "what": "Users, quotas, ACLs", "auth": "DBUSER / DBPASS", "when": "always", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "dovecot-redis", "from": "dovecot", "to": "redis", "how": "redis :6379", "what": "Settings and imapsync state", "auth": "REDISPASS", "when": "always", "src": ["docker-compose.yml"]}, {"id": "dovecot-nginx", "from": "dovecot", "to": "nginx", "how": "HTTPS :9082", "what": "Verifies every login (passwd-verify.lua → mailcowauth.php)", "auth": "none (internal port)", "when": "every login", "src": ["data/conf/dovecot/auth/passwd-verify.lua", "data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "nginx-phpfpm", "from": "nginx", "to": "phpfpm", "how": "FastCGI :9001 / :9002", "what": "UI, API and the auth check behind :9082", "auth": "-", "when": "always", "src": ["data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "nginx-sogo", "from": "nginx", "to": "sogo", "how": "HTTP :20000", "what": "/SOGo, CalDAV, CardDAV, ActiveSync", "auth": "SOGo session (SSO from the UI possible)", "when": "always", "status": "optional", "src": ["data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "nginx-rspamd", "from": "nginx", "to": "rspamd", "how": "HTTP :11334", "what": "The rspamd web UI under /rspamd", "auth": "rspamd UI password set in the mailcow UI", "when": "on use", "src": ["data/conf/nginx/templates/sites-default.conf.j2"]}, {"id": "certs-nginx", "from": "certs", "to": "nginx", "how": "bind mount (ro)", "what": "TLS certificate and key", "auth": "-", "when": "at start and reload", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "certs-postfix", "from": "certs", "to": "postfix", "how": "bind mount (ro)", "what": "TLS for SMTP", "auth": "-", "when": "at start and reload", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "certs-dovecot", "from": "certs", "to": "dovecot", "how": "bind mount (ro)", "what": "TLS for IMAP and POP3", "auth": "-", "when": "at start and reload", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "phpfpm-mysql", "from": "phpfpm", "to": "mysql", "how": "MySQL", "what": "Everything the UI and API manage", "auth": "DBUSER / DBPASS", "when": "always", "src": ["docker-compose.yml"]}, {"id": "phpfpm-redis", "from": "phpfpm", "to": "redis", "how": "redis :6379", "what": "Sessions, settings, DKIM keys (DKIM_PUB_KEYS), failed logins published on F2B_CHANNEL", "auth": "REDISPASS", "when": "always", "src": ["data/conf/dovecot/auth/mailcowauth.php", "data/web/inc/functions.dkim.inc.php"]}, {"id": "phpfpm-unbound", "from": "phpfpm", "to": "unbound", "how": "DNS :53", "what": "DNS check page: looks up each domain's A, MX, SPF, DKIM, DMARC, SRV, TLSA and shows what is missing or wrong, next to the record to create", "auth": "none", "when": "when the page is opened", "src": ["data/web/inc/ajax/dns_diagnostics.php", "docker-compose.yml"]}, {"id": "phpfpm-dockerapi", "from": "phpfpm", "to": "dockerapi", "how": "HTTPS :443", "what": "Container list, stats, restart, exec from the UI", "auth": "none (internal network; mailcow certs trusted)", "when": "on admin action", "src": ["data/web/inc/functions.docker.inc.php"]}, {"id": "sogo-dovecot", "from": "sogo", "to": "dovecot", "how": "IMAP :143, Sieve :4190 (STARTTLS)", "what": "Reads mail and edits filters for the webmail user", "auth": "user credentials (proxy auth)", "when": "while using SOGo", "status": "optional", "src": ["data/Dockerfiles/sogo/bootstrap-sogo.sh"]}, {"id": "sogo-postfix", "from": "sogo", "to": "postfix", "how": "SMTP :588 (internal)", "what": "Sends mail written in the webmail", "auth": "user credentials", "when": "on send", "status": "optional", "src": ["data/Dockerfiles/sogo/bootstrap-sogo.sh", "data/conf/postfix/master.cf"]}, {"id": "sogo-mysql", "from": "sogo", "to": "mysql", "how": "unix socket (shared volume)", "what": "Users, profiles, calendars, contacts", "auth": "DBUSER / DBPASS", "when": "always", "kind": "files", "status": "optional", "src": ["data/Dockerfiles/sogo/bootstrap-sogo.sh"]}, {"id": "sogo-memcached", "from": "sogo", "to": "memcached", "how": "memcached :11211", "what": "Session and cache data", "auth": "none", "when": "always", "status": "optional", "src": ["data/conf/sogo/sogo.conf"]}, {"id": "acme-le", "from": "acme", "to": "le", "how": "ACME (HTTPS)", "what": "Orders and renews the certificate", "auth": "ACME account (ACME_ACCOUNT_EMAIL)", "when": "start and before expiry", "src": ["data/Dockerfiles/acme/acme.sh"]}, {"id": "acme-certs", "from": "acme", "to": "certs", "how": "files", "what": "Writes cert.pem and key.pem; writes challenge files for nginx", "auth": "-", "when": "issue and renewal", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "acme-dockerapi", "from": "acme", "to": "dockerapi", "how": "HTTPS :443 exec", "what": "Reloads nginx, dovecot and postfix with the new certificate", "auth": "none (internal network)", "when": "after a new certificate", "src": ["data/Dockerfiles/acme/reload-configurations.sh"]}, {"id": "watchdog-dockerapi", "from": "watchdog", "to": "dockerapi", "how": "HTTPS :443", "what": "Finds containers and restarts the unhealthy one", "auth": "none (internal network)", "when": "when a threshold is hit", "src": ["data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "watchdog-postfix", "from": "watchdog", "to": "postfix", "how": "SMTP :589, :8642", "what": "Health check: test mail on the internal port 589, certificate expiry, postfix-tlspol", "auth": "none", "when": "every few seconds", "src": ["data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "watchdog-dovecot", "from": "watchdog", "to": "dovecot", "how": "IMAP :143/:993, LMTP :24, :10001, :4190", "what": "Health check of every dovecot service and the certificate", "auth": "none", "when": "every few seconds", "src": ["data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "watchdog-nginx", "from": "watchdog", "to": "nginx", "how": "HTTP :8081", "what": "Health check; also checks php-fpm :9001/:9002, SOGo :20000, redis, MariaDB, unbound, clamd, rspamd", "auth": "none", "when": "every few seconds", "src": ["data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "watchdog-registries", "from": "watchdog", "to": "registries", "how": "HTTPS checks.mailcow.email", "what": "External check of the host's mail ports", "auth": "GUID", "when": "only with WATCHDOG_EXTERNAL_CHECKS", "status": "optional", "src": ["data/Dockerfiles/watchdog/watchdog.sh"]}, {"id": "ofelia-docker", "from": "ofelia", "to": "docker", "how": "unix socket", "what": "Runs the job-exec commands inside php-fpm, SOGo and dovecot", "auth": "socket = root on the host", "when": "on schedule (every minute to daily)", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "dockerapi-docker", "from": "dockerapi", "to": "docker", "how": "unix socket", "what": "Every container request from php-fpm, acme and watchdog; per-container stats (CPU, memory, network) for the System page", "auth": "socket = root on the host", "when": "on request", "kind": "files", "src": ["docker-compose.yml"]}, {"id": "dockerapi-redis", "from": "dockerapi", "to": "redis", "how": "redis :6379", "what": "Caches container and host stats for the UI; listens for commands on pub/sub", "auth": "REDISPASS", "when": "on request", "src": ["data/Dockerfiles/dockerapi/main.py"]}, {"id": "netfilter-redis", "from": "netfilter", "to": "redis", "how": "redis :6379 (pub/sub)", "what": "Listens on F2B_CHANNEL, stores bans and the whitelist", "auth": "REDISPASS", "when": "always", "src": ["data/Dockerfiles/netfilter/main.py"]}, {"id": "netfilter-docker", "from": "netfilter", "to": "docker", "how": "iptables / nftables", "what": "Writes ban rules into the host firewall", "auth": "privileged container", "when": "on ban", "src": ["docker-compose.yml", "data/Dockerfiles/netfilter/main.py"]}, {"id": "docker-registries", "from": "docker", "to": "registries", "how": "HTTPS pulls", "what": "Images on install and update.sh", "auth": "public", "when": "install and update", "src": ["update.sh", "docker-compose.yml"]}], "flows": [{"id": "mailin", "name": "Mail comes in", "steps": [["mta-postfix", "Another server connects to port 25 on postfix."], ["postfix-mysql", "postfix checks that the recipient's domain and mailbox exist, in MariaDB."], ["postfix-unbound", "It looks up the sender's DNS and blocklists through unbound…"], ["unbound-dns", "…which asks the internet itself, recursively."], ["postfix-rspamd", "postfix hands the message to rspamd as a milter."], ["rspamd-clamd", "rspamd has clamd scan attachments for viruses…"], ["rspamd-olefy", "…and olefy check Office files for macros."], ["rspamd-redis", "It scores the message with its statistics in redis."], ["rspamd-nginx", "A quarantined message is reported to the mailcow side through nginx :9081."], ["postfix-dovecot-lmtp", "Accepted mail goes to dovecot over LMTP…"], ["dovecot-vmail", "…which writes it into the mailbox volume."]]}, {"id": "mailout", "name": "A mail app sends", "steps": [["clients-postfix", "The mail app connects to 587 or 465 and logs in."], ["postfix-dovecot-sasl", "postfix asks dovecot whether the password is right…"], ["dovecot-nginx", "…and dovecot asks nginx's internal :9082 endpoint…"], ["nginx-phpfpm", "…which runs mailcowauth.php in php-fpm."], ["phpfpm-mysql", "php-fpm checks the password in MariaDB."], ["postfix-rspamd", "rspamd checks rate limits and signs the message with DKIM."], ["postfix-tlspol", "postfix asks postfix-tlspol which TLS policy the destination wants."], ["postfix-mta", "The message goes out on port 25."]]}, {"id": "webmail", "name": "Someone uses webmail", "steps": [["browser-nginx", "The browser opens https://MAILCOW_HOSTNAME/SOGo."], ["nginx-sogo", "nginx proxies it to SOGo."], ["sogo-mysql", "SOGo loads the user's profile, calendars and contacts."], ["sogo-memcached", "It caches the session in memcached."], ["sogo-dovecot", "It reads the mailbox from dovecot over IMAP."], ["sogo-postfix", "A written mail is sent through postfix's internal port 588."]]}, {"id": "invite", "name": "Invite an external guest", "steps": [["browser-nginx", "You open SOGo at https://MAILCOW_HOSTNAME/SOGo and create an event with an outside address as attendee."], ["nginx-sogo", "nginx passes it to SOGo."], ["sogo-mysql", "SOGo stores the event in MariaDB, with the guest as attendee, status 'needs action'."], ["sogo-postfix", "Because `SOGoAppointmentSendEMailNotifications = YES`, SOGo mails the invitation through postfix's internal port 588."], ["postfix-rspamd", "rspamd checks it and signs it with DKIM."], ["postfix-mta", "postfix sends it out on port 25…"], ["mta-guest", "…to the guest's server; their calendar app shows Accept / Decline."], ["guest-mta", "The guest accepts: their app sends a reply mail."], ["mta-postfix", "It comes back in on port 25."], ["postfix-rspamd", "rspamd checks it like any incoming mail."], ["postfix-dovecot-lmtp", "postfix delivers it to your mailbox."], ["sogo-dovecot", "You open the reply in SOGo webmail; SOGo reads it over IMAP…"], ["sogo-mysql", "…and sets the guest to 'accepted' on the event. Your SOGo calendar, and any CalDAV app, now shows it."]]}, {"id": "ban", "name": "A brute-force attempt is banned", "steps": [["clients-dovecot", "Someone tries passwords on IMAP."], ["dovecot-nginx", "dovecot asks nginx :9082 for every attempt…"], ["nginx-phpfpm", "…mailcowauth.php says no…"], ["phpfpm-redis", "…and publishes the failed login on redis's F2B_CHANNEL."], ["netfilter-redis", "netfilter counts the failures per IP."], ["netfilter-docker", "Past the limit it writes a ban rule into the host's firewall."]]}, {"id": "cert", "name": "Certificate renewal", "steps": [["acme-le", "acme orders a certificate from Let's Encrypt."], ["acme-certs", "It writes the challenge file into the web root."], ["le-nginx", "Let's Encrypt fetches it from nginx on port 80."], ["acme-certs", "acme writes the new certificate into data/assets/ssl."], ["acme-dockerapi", "It asks dockerapi to reload nginx, dovecot and postfix…"], ["dockerapi-docker", "…which does it through the Docker socket."]]}, {"id": "dnssetup", "name": "A new domain's DNS", "steps": [["browser-nginx", "The admin adds a domain in the mailcow UI and opens its DNS check page."], ["nginx-phpfpm", "php-fpm builds the records mailcow expects: MX, SPF, DKIM from DKIM_PUB_KEYS, DMARC, SRV, TLSA."], ["phpfpm-redis", "The DKIM public key comes from redis."], ["phpfpm-unbound", "It looks up what the domain has today…"], ["unbound-dns", "…from the public DNS, and marks each record OK or missing."], ["admin-zone", "The admin creates the missing records at the DNS provider, by hand."], ["mta-zone", "From then on, other servers find the MX and can verify SPF, DKIM and DMARC."]]}, {"id": "monitor", "name": "Monitoring the containers", "steps": [["watchdog-postfix", "The watchdog tests postfix with a mail on port 589…"], ["watchdog-dovecot", "…every dovecot service…"], ["watchdog-nginx", "…and nginx, php-fpm, SOGo and the data services."], ["watchdog-dockerapi", "Past a threshold it restarts the container through dockerapi."], ["dockerapi-docker", "dockerapi does it, and reads stats, through the Docker socket."], ["dockerapi-redis", "Stats are cached in redis."], ["browser-nginx", "The admin opens the System page in the UI…"], ["nginx-phpfpm", "…php-fpm…"], ["phpfpm-dockerapi", "…asks dockerapi for the container list and the stats."]]}, {"id": "update", "name": "An update", "steps": [["admin-sshd", "The admin logs in over ssh…"], ["sshd-docker", "…and runs update.sh, which recreates the containers."], ["docker-registries", "New images are pulled."], ["watchdog-dockerapi", "After the restart, the watchdog checks every service and restarts the ones that fail."]]}], "bringup": [{"name": "Config", "text": "`generate_config.sh` writes `mailcow.conf`: hostname, timezone, random DB and redis passwords, which parts to skip."}, {"name": "Network and DNS", "items": ["`mailcow-network` 172.22.1.0/24 (+ IPv6)", "unbound starts first; clamd, postfix, postfix-tlspol and acme wait until it is **healthy**", "netfilter (host network)"]}, {"name": "Data", "items": ["MariaDB after unbound and netfilter", "redis after netfilter", "memcached, olefy, dockerapi: no dependencies"]}, {"name": "Mail", "items": ["dovecot after MariaDB, netfilter, redis", "postfix-tlspol after unbound healthy", "postfix after MariaDB started, unbound healthy, postfix-tlspol", "rspamd after dovecot and clamd"]}, {"name": "Web", "items": ["php-fpm after redis", "SOGo: no dependencies", "nginx after redis, php-fpm, SOGo, rspamd"]}, {"name": "Certificates", "text": "acme after nginx started and unbound healthy; it needs nginx to answer the challenge, and reloads nginx, dovecot and postfix through dockerapi."}, {"name": "Watching", "items": ["watchdog after postfix, dovecot, MariaDB, acme, redis", "ofelia after SOGo and dovecot; picks up the job labels"]}], "warnings": [{"title": "started is not ready", "text": "`depends_on` mostly waits only for a container to start, not for it to be ready (only unbound has a health condition). rspamd and nginx can start before dovecot or php-fpm answer; they retry, and the watchdog restarts what stays broken."}], "status": {"running": ["Always: unbound, MariaDB, redis, memcached, postfix, postfix-tlspol, dovecot, rspamd, php-fpm, nginx, acme, netfilter, watchdog, dockerapi, ofelia.", "Optional, on by default: clamd (`SKIP_CLAMD`), olefy (`SKIP_OLEFY`), SOGo (`SKIP_SOGO`), full-text search (`SKIP_FTS`), Let's Encrypt (`SKIP_LETS_ENCRYPT`)."], "gaps": [{"label": "Docker socket in two containers", "text": "dockerapi and ofelia mount `/var/run/docker.sock`. `:ro` on a socket does not limit the API: either can control every container on the host."}, {"label": "Privileged", "text": "netfilter runs privileged in the host's network namespace to write firewall rules."}, {"label": "Floating tags", "text": "`mcuadros/ofelia:latest` and `memcached:alpine` are not pinned; every other image has a version."}, {"label": "Internal ports without auth", "text": "nginx :9081 and :9082, dockerapi :443, the rspamd milter and dovecot LMTP/SASL trust anyone on `mailcow-network`. Keep other containers off it."}, {"label": "No mail proxy in nginx", "text": "nginx handles only web traffic (80/443). postfix (25, 465, 587) and dovecot (143, 993, 110, 995, 4190) publish their ports straight on the host, each with its own TLS from `data/assets/ssl`. A proxy in front (e.g. HAProxy with `NGINX_USE_PROXY_PROTOCOL`) is your own addition."}, {"label": "ssh not covered", "text": "netfilter bans failed mail and web logins, not ssh. Hardening ssh is up to the host."}, {"label": "DNS by hand", "text": "mailcow proposes and checks the DNS records but does not write them; DKIM keys rotate only when an admin creates new ones."}, {"label": "Unchecked: invitation replies", "text": "That SOGo updates the attendee's status when the reply is opened in SOGo webmail is SOGo's own behaviour, not set in mailcow's config. Replies read only in another mail app may not update the event."}, {"label": "Backups", "text": "Not automatic. `helper-scripts/backup_and_restore.sh` backs up vmail, crypt, MariaDB, redis, rspamd, postfix on demand."}, {"label": "Unchecked", "text": "How the API key is limited beyond `API_ALLOW_FROM`; read from the code, not tested here."}]}, "admin": [{"way": "mailcow UI `/admin`, domain admin and user UI", "from": "port 443", "protected": "Admin login with optional TOTP / WebAuthn; `ALLOW_ADMIN_EMAIL_LOGIN`", "public": true}, {"way": "REST API `/api/v1`", "from": "port 443", "protected": "`API_KEY` / `API_KEY_READ_ONLY`, limited to `API_ALLOW_FROM`", "public": true}, {"way": "rspamd web UI `/rspamd`", "from": "port 443", "protected": "rspamd UI password set in the mailcow UI", "public": true}, {"way": "SOGo admin", "from": "port 443", "protected": "mailcow admin via SSO", "public": true}, {"way": "doveadm HTTP API", "from": "127.0.0.1:19991 on the host", "protected": "`DOVECOT_MASTER_PASS` / doveadm password"}, {"way": "MariaDB", "from": "127.0.0.1:13306 on the host", "protected": "`DBROOT`, `DBPASS`"}, {"way": "redis", "from": "127.0.0.1:7654 on the host", "protected": "`REDISPASS`"}, {"way": "ssh to the host (docker, update.sh, backups)", "from": "port 22", "protected": "host's ssh settings, not mailcow; not covered by netfilter", "public": true}], "sources": ["`docker-compose.yml` (services, ports, volumes, `depends_on`, `dns:`, ofelia labels)", "`generate_config.sh`, `update.sh`, `helper-scripts/backup_and_restore.sh`", "`data/conf/postfix/main.cf`, `master.cf`", "`data/conf/dovecot/dovecot.conf`, `auth/passwd-verify.lua`, `auth/mailcowauth.php`", "`data/conf/rspamd/local.d/antivirus.conf`, `metadata_exporter.conf`; `data/Dockerfiles/rspamd/docker-entrypoint.sh`", "`data/conf/nginx/templates/sites-default.conf.j2`, `nginx.conf.j2`", "`data/Dockerfiles/sogo/bootstrap-sogo.sh`, `data/conf/sogo/sogo.conf` (`SOGoAppointmentSendEMailNotifications`)", "`data/Dockerfiles/acme/*`, `watchdog/watchdog.sh`, `netfilter/main.py`, `dockerapi/main.py`, `clamd/clamd.sh`", "`data/web/inc/functions.docker.inc.php`, `functions.dkim.inc.php`, `ajax/dns_diagnostics.php`"]};
+var NS = "http://www.w3.org/2000/svg";
+var $ = function (s) { return document.querySelector(s); };
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function md(s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>"); }
+function plain(s) { return String(s == null ? "" : s).replace(/[`*]/g, ""); }
+var OWN = D.owners || {};
+function ownColor(o) { return (OWN[o] && OWN[o].color) || "#888"; }
+function ownName(o) { return (OWN[o] && OWN[o].name) || o; }
+function tagOwn(o) { return '<span class="tag" style="color:' + ownColor(o) + '">' + esc(ownName(o)) + "</span>"; }
+
+/* ---------- hero, sections ---------- */
+var secs = [];
+var main = $("#main");
+function section(id, title, lead, body) {
+  secs.push([id, title]);
+  main.insertAdjacentHTML("beforeend", '<section id="' + id + '"><div class="wrap"><h2>' + esc(title) + "</h2>" + (lead ? '<p class="lead">' + md(lead) + "</p>" : "") + body + "</div></section>");
+}
+var T = D.text || {};
+
+if (D.projects && D.projects.length) {
+  var h = '<div class="twin">' + D.projects.map(function (p) {
+    var c = ownColor(p.owner);
+    return '<article class="card" style="border:2px solid ' + c + '"><div class="who" style="color:' + c + '">' + esc(p.label) + "</div><h3>" + esc(p.name) + "</h3><p>" + md(p.text) + "</p><dl>" +
+      Object.keys(p.fields || {}).map(function (k) { return "<dt>" + esc(k) + "</dt><dd>" + md(p.fields[k]) + "</dd>"; }).join("") + "</dl></article>";
+  }).join("") + "</div>";
+  if (D.contract && D.contract.length) {
+    h += "<h3>" + esc(T.contract || "Where they meet") + '</h3><div class="twin">' + D.contract.map(function (c) {
+      return '<div class="card"><h4 style="margin:0 0 8px">' + esc(c.title) + '</h4><ul class="plain">' + c.items.map(function (i) { return "<li><code>" + esc(i[0]) + "</code> <span>" + md(i[1]) + "</span></li>"; }).join("") + "</ul>" + (c.note ? '<p class="small">' + md(c.note) + "</p>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  if (D.code_sources && D.code_sources.length) {
+    h += "<h3>Where the code comes from</h3><div class=\"tablebox\"><table><thead><tr><th>Source</th><th>Whose</th><th>How it gets to the server</th><th>What runs</th></tr></thead><tbody>" +
+      D.code_sources.map(function (r) { return "<tr><td>" + md(r.source) + "</td><td>" + tagOwn(r.whose) + "</td><td>" + md(r.how) + "</td><td>" + md(r.runs) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  section("projects", T.projects || "What's what", T.projects_lead, h);
+}
+
+if (D.layers && D.layers.length) {
+  section("layers", "The layers", T.layers_lead || "From the people at the top to the services outside at the bottom. Each layer gives something to the one above and needs something from the ones below.",
+    '<div class="stack">' + D.layers.map(function (l) {
+      return '<div class="layer" style="border-left-color:' + ownColor(l.owner) + '"><div class="lname"><b>' + esc(l.name) + "</b><span>" + esc(l.sub || "") + "</span></div><div><h4>" + esc(l.gives_label || "Gives") + "</h4><p>" + md(l.gives) + "</p></div><div><h4>Needs</h4><p>" + md(l.needs) + "</p></div></div>";
+    }).join("") + "</div>");
+}
+
+section("map", "The map", T.map_lead || "Columns go from the internet on the left inward. The colour of a part says whose it is. Click a part to see what it needs and who needs it (point at a line to see how they talk), or pick a flow to follow one task step by step.",
+  ((D.flows || []).length ? '<div class="controls"><span class="lbl-up">Follow a flow</span><div class="seg" id="flows"></div></div>' : "") +
+  '<div class="mapbox"><svg id="mapsvg" role="img" aria-label="Every part and how they connect"></svg></div>' +
+  '<div class="legend owners" aria-hidden="true">' + Object.keys(OWN).map(function (k) { return '<span><b class="sw" style="border-color:' + ownColor(k) + (OWN[k].dashed ? ";border-style:dashed" : "") + '"></b>' + esc(ownName(k)) + "</span>"; }).join("") + "</div>" +
+  '<div class="legend" aria-hidden="true"><span><i></i>direct</span><span><i class="via"></i>' + esc(T.via || "through the edge") + '</span><span><i class="files"></i>files, socket or creates</span><span><i class="pub"></i>comes from the internet</span><span><i class="off"></i>switched off or optional</span><span><i class="planned"></i>planned</span></div>' +
+  '<div class="panel" id="panel" aria-live="polite"></div>');
+
+if ((D.bringup || []).length || (D.sequences || []).length) {
+  var o = "";
+  if ((D.bringup || []).length) {
+    o += "<h3>" + esc(T.bringup || "Bringing it up") + '</h3><div class="stages">' + D.bringup.map(function (s) {
+      return '<div class="stage"><h4>' + esc(s.name) + "</h4>" + (s.text ? "<p>" + md(s.text) + "</p>" : "") + (s.items ? "<ul>" + s.items.map(function (i) { return "<li>" + md(i) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  (D.warnings || []).forEach(function (w) { o += '<div class="callout"><b>' + esc(w.title) + ".</b> " + md(w.text) + "</div>"; });
+  (D.sequences || []).forEach(function (sq) {
+    o += "<h3>" + esc(sq.name) + "</h3>" + (sq.note ? '<p class="lead">' + md(sq.note) + "</p>" : "") +
+      '<div class="tablebox"><table class="chain"><thead><tr><th>Step</th><th>Talks to</th><th>Needs</th><th>Produces</th></tr></thead><tbody>' +
+      sq.steps.map(function (s) { return "<tr><td>" + esc(s.name) + "</td><td>" + md(s.talks_to) + "</td><td>" + md(s.needs) + "</td><td>" + md(s.produces) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  });
+  section("order", "Order and dependencies", T.order_lead, o);
+}
+
+section("connections", "Every connection", "The same lines as on the map, as a list.",
+  '<p><label for="filter">Show the connections of </label><select id="filter"></select></p><div class="tablebox"><table id="conn"><thead><tr><th>From</th><th>To</th><th>How</th><th>What for</th><th>Authenticates with</th><th>When</th></tr></thead><tbody></tbody></table></div>');
+
+if (D.status) {
+  var st = D.status, s2 = '<div class="twin"><div class="card"><h3>' + esc(T.running || "Running") + '</h3><ul class="ticks">' + (st.running || []).map(function (r) { return "<li>" + md(r) + "</li>"; }).join("") +
+    '</ul></div><div class="card"><h3>' + esc(T.gaps || "Not there yet") + '</h3><ul class="ticks">' + (st.gaps || []).map(function (g) { return "<li><b>" + esc(g.label) + ":</b> " + md(g.text) + "</li>"; }).join("") + "</ul></div></div>";
+  if ((D.admin || []).length) {
+    s2 += "<h3>Ways into the admin side</h3><div class=\"tablebox\"><table><thead><tr><th>Way in</th><th>Reachable from</th><th>Protected by</th></tr></thead><tbody>" +
+      D.admin.map(function (a) { return "<tr><td>" + md(a.way) + "</td><td>" + (a.public ? '<span class="tag red">internet</span> ' : "") + md(a.from) + "</td><td>" + md(a.protected) + "</td></tr>"; }).join("") + "</tbody></table></div>";
+  }
+  section("now", "Where it stands", T.status_lead, s2);
+}
+
+if ((D.sources || []).length) {
+  section("sources", "Sources", "Read on " + D.meta.date + " from tracked files only" + (D.meta.commits ? " (" + Object.keys(D.meta.commits).map(function (k) { return k + " @ " + D.meta.commits[k]; }).join(", ") + ")" : "") + ". Nothing was run against production.",
+    '<ul class="sources">' + D.sources.map(function (s) { return "<li>" + md(s) + "</li>"; }).join("") + "</ul>");
+}
+
+$("#hero").innerHTML = "<h1>" + esc(D.meta.title) + "</h1><p>" + md(D.meta.summary) + '</p><ul class="facts">' + (D.meta.facts || []).map(function (f) { return "<li>" + md(f) + "</li>"; }).join("") +
+  '</ul><nav class="jump" aria-label="On this page">' + secs.map(function (s) { return '<a href="#' + s[0] + '">' + esc(s[1]) + "</a>"; }).join("") + "</nav>";
+$("#foot").innerHTML = md(D.meta.footer || "") + " Built with SAD (System Architecture &amp; Dependencies), " + esc(D.meta.date) + ".";
+
+/* ---------- map layout (automatic) ---------- */
+var PARTS = D.parts, LINKS = D.links, GROUPS = D.groups || [], COLS = D.columns;
+var W = 1290, M = 8, G = 46, TOP = 50;
+var colW = (W - 2 * M - (COLS.length - 1) * G) / COLS.length;
+var colX = {}; COLS.forEach(function (c, i) { colX[c.id] = M + i * (colW + G); c.i = i; });
+var colIdx = {}; COLS.forEach(function (c) { colIdx[c.id] = c.i; });
+var byId = {}, grpById = {};
+GROUPS.forEach(function (g) { grpById[g.id] = g; byId[g.id] = g; });
+var maxY = 0;
+COLS.forEach(function (c) {
+  var list = PARTS.filter(function (p) { return p.column === c.id; }).sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  var y = TOP, curG = null;
+  list.forEach(function (p, i) {
+    if (p.group !== curG) {
+      if (curG) { grpById[curG].y1 = y - 4; y += 26; }
+      curG = p.group || null;
+      if (curG) { var g = grpById[curG]; g.x = colX[c.id] + 2; g.w = colW - 4; g.y0 = y; g.col = c.id; y += 26; }
+    }
+    var lines = p.lines || [];
+    p.h = (!p.sub && !lines.length) ? 36 : 50 + (lines.length ? 12 + lines.length * 17 : 0);
+    if (p.pills) y += 8;
+    p.x = colX[c.id] + (curG ? 12 : 8); p.w = colW - (curG ? 24 : 16); p.y = y;
+    if (p.pos) { for (var k in p.pos) p[k] = p.pos[k]; }
+    y = p.y + p.h + 16;
+    byId[p.id] = p;
+  });
+  if (curG) { grpById[curG].y1 = y - 4; y += 30; }
+  maxY = Math.max(maxY, y);
+});
+GROUPS.forEach(function (g) { if (g.y0 != null) { g.y = g.y0; g.h = g.y1 - g.y0 + 24; maxY = Math.max(maxY, g.y + g.h + 10); } });
+var H = maxY + 20;
+var svg = $("#mapsvg");
+svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+function el(name, attrs, parent) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+var defs = el("defs", {}, svg);
+["base", "hi", "pub", "planned", "off"].forEach(function (k) {
+  var m = el("marker", { id: "mk-" + k, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M0,0 L10,5 L0,10 z", "class": "mk-" + k }, m);
+});
+var gBands = el("g", {}, svg), gWires = el("g", {}, svg), gNodes = el("g", {}, svg), gLabels = el("g", {}, svg);
+COLS.forEach(function (c) {
+  el("rect", { x: colX[c.id], y: 36, width: colW, height: H - 44, rx: 10, "class": "band" }, gBands);
+  var t = el("text", { x: colX[c.id] + 10, y: 26, "class": "bandtitle" }, gBands); t.textContent = c.name;
+});
+GROUPS.forEach(function (g) {
+  if (g.y == null) return;
+  el("rect", { x: g.x, y: g.y, width: g.w, height: g.h, rx: 12, "class": "grp" }, gBands);
+  var a = el("text", { x: g.x + 10, y: g.y + 17, "class": "note" }, gBands); a.textContent = g.name;
+  if (g.note) { var b = el("text", { x: g.x + 10, y: g.y + g.h - 8, "class": "note" }, gBands); b.textContent = g.note; }
+});
+function colOf(id) { var n = byId[id]; return colIdx[n.column || n.col]; }
+function cyOf(n) { return n.y + n.h / 2; }
+
+/* ports: spread each link's end along the side it uses */
+var ends = {};
+LINKS.forEach(function (l) {
+  var a = byId[l.from], b = byId[l.to], ca = colOf(l.from), cb = colOf(l.to);
+  var sa, sb;
+  if (ca < cb) { sa = "r"; sb = "l"; } else if (ca > cb) { sa = "l"; sb = "r"; } else { sa = "r"; sb = "r"; }
+  l._sa = sa; l._sb = sb;
+  (ends[l.from + sa] = ends[l.from + sa] || []).push({ l: l, end: "a", other: cyOf(b) });
+  (ends[l.to + sb] = ends[l.to + sb] || []).push({ l: l, end: "b", other: cyOf(a) });
+});
+Object.keys(ends).forEach(function (k) {
+  var arr = ends[k].sort(function (x, y) { return x.other - y.other; });
+  var n = arr[0].end === "a" ? byId[arr[0].l.from] : byId[arr[0].l.to];
+  var pad = Math.min(8, n.h / 6);
+  arr.forEach(function (e, i) { e.l["_y" + e.end] = n.y + pad + (i + 1) * (n.h - 2 * pad) / (arr.length + 1); });
+});
+/* lanes: each gap between columns holds vertical runs, spread out */
+var lanes = {};
+LINKS.forEach(function (l) {
+  var ca = colOf(l.from), cb = colOf(l.to), gap;
+  if (ca < cb) gap = cb - 1; else if (ca > cb) gap = cb; else gap = ca;
+  l._gap = gap; (lanes[gap] = lanes[gap] || []).push(l);
+});
+Object.keys(lanes).forEach(function (g) {
+  var arr = lanes[g], n = arr.length, step = Math.min(6, (G - 10) / Math.max(1, n));
+  arr.sort(function (x, y) { return (x._ya + x._yb) - (y._ya + y._yb); });
+  arr.forEach(function (l, i) { l._lx = M + (+g + 1) * colW + (+g) * G + G / 2 + (i - (n - 1) / 2) * step; });
+});
+function pointsOf(l) {
+  var a = byId[l.from], b = byId[l.to];
+  var x1 = l._sa === "r" ? a.x + a.w : a.x, x2 = l._sb === "r" ? b.x + b.w : b.x;
+  if (l.via) return [[x1, l._ya]].concat(l.via).concat([[x2, l._yb]]);
+  return [[x1, l._ya], [l._lx, l._ya], [l._lx, l._yb], [x2, l._yb]];
+}
+
+/* nodes */
+var nodeEls = {};
+PARTS.forEach(function (n) {
+  var c = ownColor(n.owner), dashed = OWN[n.owner] && OWN[n.owner].dashed;
+  var g = el("g", { "class": "node" + (n.status && n.status !== "running" ? " st-" + n.status : ""), tabindex: "0", role: "button", "data-id": n.id }, gNodes);
+  el("rect", { "class": "box", x: n.x, y: n.y, width: n.w, height: n.h, rx: 8, style: "stroke:" + c + ";fill:color-mix(in srgb," + c + " 9%,var(--surface))" + (dashed ? ";stroke-dasharray:4 3" : "") }, g);
+  var small = n.h < 40;
+  var t = el("text", { "class": "t", x: n.x + 10, y: small ? n.y + n.h / 2 + 4.5 : n.y + 20 }, g); t.textContent = n.name;
+  if (!small && n.sub) { var s = el("text", { "class": "s", x: n.x + 10, y: n.y + 36 }, g); s.textContent = n.sub; }
+  (n.lines || []).forEach(function (line, i) { var lt = el("text", { "class": "s", x: n.x + 10, y: n.y + 62 + i * 17 }, g); lt.textContent = line; });
+  if (n.pills) {
+    var px = n.x + n.w - 6;
+    for (var i = n.pills.length - 1; i >= 0; i--) {
+      var w = n.pills[i].length * 6.3 + 10; px -= w;
+      var pg = el("g", { "class": "pill" }, g);
+      el("rect", { x: px, y: n.y - 8, width: w, height: 16, rx: 8 }, pg);
+      var pt = el("text", { x: px + w / 2, y: n.y + 3.5, "text-anchor": "middle" }, pg); pt.textContent = n.pills[i];
+      px -= 4;
+    }
+  }
+  var tt = el("title", {}, g); tt.textContent = n.name + ": " + plain(n.what);
+  g.addEventListener("click", function () { select(n.id); });
+  g.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(n.id); } });
+  nodeEls[n.id] = g;
+});
+
+/* ---------- interaction ---------- */
+var state = { sel: D.meta.start || PARTS[0].id, flow: null, step: -1 };
+var pathEls = {}, labelEls = {}, currentEdge = null;
+var panel = $("#panel");
+function nameOf(id) { return byId[id].name; }
+function lclass(l) { return l.status === "planned" ? "planned" : l.public ? "pub" : ""; }
+function labelFor(l, pts) {
+  var best = 0, bi = 0;
+  for (var i = 0; i < pts.length - 1; i++) { var len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (len > best) { best = len; bi = i; } }
+  var a = pts[bi], b = pts[bi + 1], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, g = el("g", { "class": "lbl" }, gLabels), t;
+  if (Math.abs(b[1] - a[1]) > Math.abs(b[0] - a[0]) * 2) t = el("text", { x: mx - 6, y: my, "text-anchor": "middle", transform: "rotate(-90 " + (mx - 6) + " " + my + ")" }, g);
+  else t = el("text", { x: mx, y: my - 6, "text-anchor": "middle" }, g);
+  t.textContent = l.how; g.style.display = "none"; return g;
+}
+function showEdge(id, on) {
+  if (!pathEls[id]) return;
+  labelEls[id].style.display = on || id === currentEdge ? "" : "none";
+  pathEls[id].classList.toggle("cur", !!on || id === currentEdge);
+}
+function isRel(l, id) { return l.from === id || l.to === id || (byId[id].group && l.to === byId[id].group); }
+function draw() {
+  gWires.textContent = ""; gLabels.textContent = ""; pathEls = {}; labelEls = {};
+  var flow = state.flow ? D.flows.filter(function (f) { return f.id === state.flow; })[0] : null;
+  var steps = flow ? flow.steps : [];
+  var inFlow = {}; steps.forEach(function (s, i) { (inFlow[s[0]] = inFlow[s[0]] || []).push(i + 1); });
+  currentEdge = flow && state.step >= 0 && steps[state.step] ? steps[state.step][0] : null;
+  var related = {}, gBadges = el("g", {}, gLabels);
+  LINKS.forEach(function (l) {
+    var hi = flow ? !!inFlow[l.id] : (state.sel && isRel(l, state.sel));
+    if (hi) { related[l.from] = 1; related[l.to] = 1; }
+    var pts = pointsOf(l), d = "M" + pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" L");
+    var kind = (l.status === "off" || l.status === "optional") ? "off" : (l.kind || "direct");
+    var cls = "wire " + kind + (l.public ? " pub" : "") + (l.status === "planned" ? " planned" : "") + (hi ? " hi" : " dim");
+    var mk = hi ? (l.status === "planned" ? "planned" : l.public ? "pub" : kind === "off" ? "off" : "hi") : "base";
+    pathEls[l.id] = el("path", { d: d, "class": cls, "marker-end": "url(#mk-" + mk + ")" }, gWires);
+    var hit = el("path", { d: d, "class": "hit" }, gWires);
+    var ht = el("title", {}, hit); ht.textContent = nameOf(l.from) + " → " + nameOf(l.to) + ": " + l.how + " · " + plain(l.what);
+    hit.addEventListener("mouseenter", function () { showEdge(l.id, true); });
+    hit.addEventListener("mouseleave", function () { showEdge(l.id, false); });
+    labelEls[l.id] = labelFor(l, pts);
+    if (flow && inFlow[l.id]) {
+      var a = pts[1], b = pts[2] || pts[1], bx = (a[0] + b[0]) / 2, by = (a[1] + b[1]) / 2;
+      var g = el("g", { "class": "badge " + lclass(l) }, gBadges), label = inFlow[l.id].join("·");
+      el("circle", { cx: bx, cy: by, r: label.length > 2 ? 13 : 10 }, g);
+      var bt = el("text", { x: bx, y: by }, g); bt.textContent = label;
+    }
+  });
+  if (currentEdge) showEdge(currentEdge, true);
+  PARTS.forEach(function (n) {
+    var g = nodeEls[n.id];
+    var dim = !related[n.id] && n.id !== state.sel && !(n.group && related[n.group]);
+    if (flow) dim = !related[n.id] && !(n.group && related[n.group]);
+    g.classList.toggle("dim", dim);
+    g.classList.toggle("sel", !flow && n.id === state.sel);
+    g.setAttribute("aria-pressed", !flow && n.id === state.sel ? "true" : "false");
+  });
+  renderPanel(flow, steps);
+}
+function renderPanel(flow, steps) {
+  if (flow) {
+    var h = '<div><div class="kind" style="color:var(--accent)">Flow</div><h3>' + esc(flow.name) + "</h3><p>" + steps.length + ' steps. Click a step to see its line on the map.</p><div class="stepnav"><button type="button" class="btn" id="prev">Previous</button><button type="button" class="btn" id="next">Next</button><button type="button" class="btn" id="clear">Back to the parts</button></div></div><div class="links"><ol class="steps-list">';
+    steps.forEach(function (s, i) {
+      var l = LINKS.filter(function (x) { return x.id === s[0]; })[0];
+      h += '<li data-i="' + i + '" class="' + lclass(l) + '"' + (i === state.step ? ' aria-current="true"' : "") + ' tabindex="0"><span>' + md(s[1]) + '<span class="how">' + esc(nameOf(l.from)) + " → " + esc(nameOf(l.to)) + " · " + esc(l.how) + "</span></span></li>";
+    });
+    panel.innerHTML = h + "</ol></div>";
+    panel.querySelectorAll(".steps-list li").forEach(function (li) {
+      var go = function () { state.step = +li.getAttribute("data-i"); draw(); };
+      li.addEventListener("click", go);
+      li.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+    });
+    $("#prev").addEventListener("click", function () { state.step = Math.max(0, state.step - 1); draw(); });
+    $("#next").addEventListener("click", function () { state.step = Math.min(steps.length - 1, state.step + 1); draw(); });
+    $("#clear").addEventListener("click", function () { setFlow(null); });
+    return;
+  }
+  var n = byId[state.sel];
+  var outs = LINKS.filter(function (l) { return l.from === n.id; });
+  var ins = LINKS.filter(function (l) { return l.to === n.id || (n.group && l.to === n.group); });
+  var h2 = '<div><div class="kind" style="color:' + ownColor(n.owner) + '">' + esc(ownName(n.owner)) + (n.status && n.status !== "running" ? " · " + esc(n.status) : "") + "</div><h3>" + esc(n.name) + "</h3><p>" + md(n.what) + "</p><dl>";
+  [["Code", "code"], ["Address", "address"], ["Ports", "ports"], ["Runs as", "runs"]].forEach(function (f) { if (n[f[1]]) h2 += "<dt>" + f[0] + "</dt><dd>" + md(n[f[1]]) + "</dd>"; });
+  if (n.src) h2 += "<dt>From</dt><dd>" + n.src.map(function (s) { return "<code>" + esc(s) + "</code>"; }).join(" ") + "</dd>";
+  h2 += '</dl></div><div class="links">';
+  function list(title, arr, other) {
+    if (!arr.length) return "";
+    return "<h4>" + title + "</h4><ul>" + arr.map(function (l) {
+      var o = l[other], target = grpById[o] ? PARTS.filter(function (p) { return p.group === o; })[0].id : o;
+      return '<li data-edge="' + l.id + '"><button type="button" class="go" data-go="' + target + '">' + esc(nameOf(o)) + '</button> <span class="how">' + esc(l.how) + "</span><br>" + md(l.what) +
+        (l.when && l.when !== "always" ? ' <span class="how">(' + esc(l.when) + ")</span>" : "") + (l.status && l.status !== "running" ? ' <span class="tag ' + esc(l.status) + '">' + esc(l.status) + "</span>" : "") + "</li>";
+    }).join("") + "</ul>";
+  }
+  panel.innerHTML = h2 + list("Needs, calls or writes to", outs, "to") + list("Is used by", ins, "from") + "</div>";
+  panel.querySelectorAll("button.go").forEach(function (b) { b.addEventListener("click", function () { select(b.getAttribute("data-go")); }); });
+  panel.querySelectorAll("li[data-edge]").forEach(function (li) {
+    var id = li.getAttribute("data-edge");
+    li.addEventListener("mouseenter", function () { showEdge(id, true); });
+    li.addEventListener("mouseleave", function () { showEdge(id, false); });
+    li.addEventListener("focusin", function () { showEdge(id, true); });
+    li.addEventListener("focusout", function () { showEdge(id, false); });
+  });
+}
+function select(id) { state.sel = id; state.flow = null; state.step = -1; syncFlows(); draw(); }
+function setFlow(id) { state.flow = id; state.step = id ? 0 : -1; syncFlows(); draw(); }
+var flowBox = $("#flows");
+(D.flows || []).forEach(function (f) {
+  var b = document.createElement("button");
+  b.type = "button"; b.textContent = f.name; b.setAttribute("data-flow", f.id); b.setAttribute("aria-pressed", "false");
+  b.addEventListener("click", function () { setFlow(state.flow === f.id ? null : f.id); });
+  flowBox.appendChild(b);
+});
+function syncFlows() { if (flowBox) flowBox.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-flow") === state.flow ? "true" : "false"); }); }
+
+/* ---------- connections table ---------- */
+var filter = $("#filter"), tbody = $("#conn tbody");
+filter.innerHTML = '<option value="all">every part</option>' + PARTS.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (n) { return '<option value="' + n.id + '">' + esc(n.name) + "</option>"; }).join("");
+function renderTable() {
+  var f = filter.value;
+  tbody.innerHTML = LINKS.filter(function (l) { return f === "all" || isRel(l, f); }).map(function (l) {
+    var tags = (l.public ? '<span class="tag red">internet</span>' : "") + (l.kind === "via" ? '<span class="tag">' + esc(T.via || "through the edge") + "</span>" : "") + (l.kind === "hairpin" ? '<span class="tag red">out and back in</span>' : "") + (l.status && l.status !== "running" ? '<span class="tag ' + esc(l.status) + '">' + esc(l.status) + "</span>" : "");
+    return "<tr><td>" + esc(nameOf(l.from)) + "</td><td>" + esc(nameOf(l.to)) + '</td><td class="mono">' + esc(l.how) + "</td><td>" + md(l.what) + (tags ? "<br>" + tags : "") + "</td><td>" + md(l.auth || "-") + "</td><td>" + esc(l.when || "") + "</td></tr>";
+  }).join("");
+}
+filter.addEventListener("change", renderTable);
+renderTable();
+draw();
+})();
+</script>
+</body>
+</html>

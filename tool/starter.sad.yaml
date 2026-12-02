@@ -1,0 +1,60 @@
+# SAD starter. Copy to <system>/<system>.sad.yaml, replace everything, run:
+#   python3 tool/sad.py build <system>/<system>.sad.yaml --repos <repo>
+# Spec: SPEC.md
+
+meta:
+  title: example architecture
+  summary: How the example app runs today, every part, who needs what from whom, and in which order it comes up.
+  date: 2026-01-01
+  commits: { example-app: 0000000 }
+  start: app
+  footer: Made from the example-app repository.
+  facts:
+    - "**1 host**, Docker Compose"
+    - "**2 doors**: :443 web, :22 ssh"
+
+owners:
+  ours: { name: "our code", color: "#1d4e5f" }
+  oss: { name: "upstream image", color: "#3a6ea5" }
+  host: { name: "the host", color: "#8a6326" }
+  out: { name: "outside, not ours", color: "#5f6f75", dashed: true }
+
+columns:
+  - { id: out, name: Outside }
+  - { id: doors, name: Doors in }
+  - { id: apps, name: Apps }
+  - { id: data, name: Data }
+
+parts:
+  - { id: browser, name: Browsers, sub: users, owner: out, column: out, order: 1, what: Open the app., src: [README.md] }
+  - { id: proxy, name: Reverse proxy, sub: TLS and routing, owner: oss, column: doors, order: 1, pills: [":443"], what: Terminates TLS and routes to the app., src: [docker-compose.yml] }
+  - { id: app, name: App, sub: the API, owner: ours, column: apps, order: 1, what: The application., src: [docker-compose.yml] }
+  - { id: db, name: PostgreSQL, owner: oss, column: data, order: 1, what: The database. Never published., src: [docker-compose.yml] }
+
+links:
+  - { id: browser-proxy, from: browser, to: proxy, how: "HTTPS :443", what: Every request, auth: session cookie, when: always, public: true, src: [docker-compose.yml] }
+  - { id: proxy-app, from: proxy, to: app, how: "HTTP :8000", what: API and pages, auth: "-", when: always, src: [docker-compose.yml] }
+  - { id: app-db, from: app, to: db, how: "PostgreSQL :5432", what: All data, auth: password, when: always, src: [docker-compose.yml] }
+
+flows:
+  - id: request
+    name: A request
+    steps:
+      - [browser-proxy, "The browser opens the site."]
+      - [proxy-app, "The proxy passes it to the app."]
+      - [app-db, "The app reads from the database."]
+
+bringup:
+  - { name: Data, items: ["PostgreSQL healthy"] }
+  - { name: App, text: "Starts after the database is healthy." }
+
+status:
+  running: ["Proxy, app, database."]
+  gaps:
+    - { label: No backups, text: "Nothing backs up the database yet." }
+
+admin:
+  - { way: ssh to the host, from: "port 22", protected: "keys", public: true }
+
+sources:
+  - "`docker-compose.yml`"

@@ -1,0 +1,13 @@
+# Copyright and licence of every file in this repository, in the format of the REUSE
+# specification 3.3 (https://reuse.software/spec-3.3/). The licence text is in LICENSES/.
+#
+# SAD's files carry no header: this file alone speaks for every file (precedence "override").
+# The examples describe other projects (mailcow, Kubernetes) in our own words; no code of
+# theirs is copied here. Check: `reuse lint`.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Andere Ideen and the SAD contributors"
+SPDX-License-Identifier = "MIT"

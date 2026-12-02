@@ -1,0 +1,561 @@
+meta:
+  title: mailcow architecture
+  summary: How mailcow-dockerized runs on one host. Every container, what it gives and needs, in which order Docker Compose brings them up, and how mail, web and admin traffic flows between them.
+  date: 2026-12-02
+  commits: { mailcow-dockerized: 4721f2e }
+  start: postfix
+  footer: Made from the mailcow-dockerized repository.
+  facts:
+    - "**1 host**, one Compose project, network `mailcow-network` 172.22.1.0/24"
+    - "**19 containers**, 12 named volumes"
+    - "**4 doors**: :80/:443 nginx, :25/:465/:587 postfix, IMAP/POP/Sieve dovecot, :22 ssh"
+    - "**3 containers** talk to the Docker socket (dockerapi, ofelia; watchdog through dockerapi)"
+    - "From the repository, **2 Dec 2026** (`4721f2e`)"
+
+text:
+  via: through nginx
+  map_lead: Columns go from the internet on the left to data and Docker on the right. The colour says whose image it is. Click a part to see what it needs and who needs it (point at a line to see how they talk), or pick a flow to follow one task step by step.
+  bringup: Bringing it up
+  order_lead: "`generate_config.sh` writes `mailcow.conf`, then `docker compose up -d` starts the containers in the order their `depends_on` allows."
+  running: In the stack
+  gaps: Worth knowing
+  status_lead: What every install runs, what can be switched off, and every way into the admin side.
+
+owners:
+  mc: { name: "mailcow image (ghcr.io/mailcow)", color: "#1d4e5f" }
+  oss: { name: "upstream image", color: "#3a6ea5" }
+  host: { name: "the host", color: "#8a6326" }
+  out: { name: "outside, not ours", color: "#5f6f75", dashed: true }
+
+columns:
+  - { id: out, name: Outside }
+  - { id: doors, name: Doors in }
+  - { id: mail, name: Mail filtering }
+  - { id: apps, name: Web apps and jobs }
+  - { id: data, name: Data and Docker }
+
+parts:
+  # ---- outside
+  - id: mta
+    name: Other mail servers
+    sub: the internet's MTAs
+    owner: out
+    column: out
+    order: 1
+    what: Deliver mail to the host on port 25 and receive what postfix sends out.
+    address: anywhere
+    src: [docker-compose.yml]
+  - id: clients
+    name: Mail apps
+    sub: Thunderbird, phones, Outlook
+    owner: out
+    column: out
+    order: 2
+    what: Send mail with submission (465, 587), read with IMAP or POP3, manage filters with ManageSieve.
+    src: [docker-compose.yml]
+  - id: browser
+    name: Browsers
+    sub: users, domain admins, admins
+    owner: out
+    column: out
+    order: 3
+    what: Open the mailcow UI, SOGo webmail, the API and autodiscover at `https://MAILCOW_HOSTNAME`.
+    src: [data/conf/nginx/templates/sites-default.conf.j2]
+  - id: guest
+    name: External guest
+    sub: any mail and calendar app
+    owner: out
+    column: out
+    order: 3.5
+    what: Someone outside mailcow. Gets invitations as mail (iMIP, a `text/calendar` part) and answers Accept / Decline from their own calendar app, which sends a reply mail back.
+    src: [data/conf/sogo/sogo.conf]
+  - id: le
+    name: Let's Encrypt
+    sub: ACME CA
+    owner: out
+    column: out
+    order: 4
+    what: Issues the certificate for `MAILCOW_HOSTNAME` and the extra names (autodiscover, autoconfig, `ADDITIONAL_SAN`). Checks the HTTP-01 challenge on port 80, or DNS-01 when `ACME_DNS_CHALLENGE` is set.
+    src: [data/Dockerfiles/acme/acme.sh, data/Dockerfiles/acme/obtain-certificate.sh]
+  - id: dns
+    name: Public DNS, RBLs
+    sub: root servers, Spamhaus, MTA-STS
+    owner: out
+    column: out
+    order: 5
+    what: unbound resolves recursively from the root, so DNS blocklists see the host's own IP, not a shared resolver's.
+    src: [data/conf/unbound/unbound.conf]
+  - id: zone
+    name: Your DNS zone
+    sub: at your DNS provider
+    owner: out
+    column: out
+    order: 4.5
+    what: "The records of every mail domain: A/AAAA for MAILCOW_HOSTNAME, MX, SPF, DKIM (`dkim._domainkey`), DMARC, autodiscover/autoconfig CNAME and SRV, TLSA for DANE. mailcow does not write them; it proposes them in the DNS check page and verifies them."
+    src: [data/web/inc/ajax/dns_diagnostics.php]
+  - id: registries
+    name: Registries, mailcow checks
+    sub: ghcr.io, Docker Hub, checks.mailcow.email
+    owner: out
+    column: out
+    order: 6
+    what: Images come from ghcr.io/mailcow and Docker Hub. ClamAV signatures come from the ClamAV mirrors. The watchdog can ask `checks.mailcow.email` to test the host from outside.
+    src: [docker-compose.yml, data/Dockerfiles/watchdog/watchdog.sh, data/Dockerfiles/clamd/clamd.sh]
+  - id: admin
+    name: Admin
+    sub: ssh, browser, DNS provider
+    owner: out
+    column: out
+    order: 7
+    what: Logs in over ssh to run `generate_config.sh`, `update.sh`, `docker compose` and the backup helper. Creates the DNS records the mailcow UI proposes, by hand, at the domain's DNS provider.
+    src: [generate_config.sh, update.sh, helper-scripts/backup_and_restore.sh]
+
+  # ---- doors
+  - id: nginx
+    name: nginx
+    sub: TLS, routing, internal endpoints
+    owner: mc
+    column: doors
+    order: 1
+    pills: [":80", ":443"]
+    lines: ["UI, API, SOGo, rspamd UI", "autodiscover, MTA-STS", ":9081 rspamd pipe (internal)", ":9082 auth check (internal)"]
+    what: The only web door. Serves the PHP UI and API through php-fpm, proxies SOGo and the rspamd UI, answers ACME challenges from files. Inside the network it also listens on 9081 (rspamd's metadata exporter posts quarantine and rate-limit events) and 9082 (dovecot asks it to verify passwords).
+    code: data/conf/nginx/templates, image nginx-mailcow
+    address: "https://MAILCOW_HOSTNAME, ADDITIONAL_SERVER_NAMES"
+    ports: "HTTP_PORT 80, HTTPS_PORT 443 (HTTP_BIND / HTTPS_BIND)"
+    runs: ghcr.io/mailcow/nginx:1.30.7-1
+    src: [docker-compose.yml, data/conf/nginx/templates/sites-default.conf.j2, data/conf/nginx/templates/nginx.conf.j2]
+  - id: postfix
+    name: postfix
+    sub: SMTP in and out
+    owner: mc
+    column: doors
+    order: 2
+    pills: [":25", ":465", ":587"]
+    lines: ["milter → rspamd :9900", "LMTP → dovecot :24", ":588 for SOGo (internal)"]
+    what: Receives mail on 25, takes submission on 465 and 587 (passwords checked by dovecot), hands every message to rspamd as a milter, then delivers local mail to dovecot over LMTP and sends the rest out. Looks up domains, mailboxes and sender rights in MySQL.
+    code: data/conf/postfix
+    ports: "SMTP_PORT 25, SMTPS_PORT 465, SUBMISSION_PORT 587; 588 inside"
+    runs: ghcr.io/mailcow/postfix:3.10.13-1
+    src: [docker-compose.yml, data/conf/postfix/main.cf, data/conf/postfix/master.cf]
+  - id: dovecot
+    name: dovecot
+    sub: IMAP, POP3, Sieve, LMTP, SASL
+    owner: mc
+    column: doors
+    order: 3
+    pills: [":143", ":993", ":110", ":995", ":4190"]
+    lines: ["LMTP :24, SASL :10001 (internal)", "doveadm 127.0.0.1:19991"]
+    what: Stores and serves the mailboxes. Takes delivery from postfix (LMTP), checks SMTP passwords for postfix (SASL), runs Sieve filters, full-text search, imapsync jobs and quarantine notifications. Passwords are verified by a Lua script that asks nginx's internal :9082 endpoint (mailcowauth.php).
+    code: data/conf/dovecot
+    ports: "IMAP_PORT 143, IMAPS_PORT 993, POP_PORT 110, POPS_PORT 995, SIEVE_PORT 4190, DOVEADM_PORT 127.0.0.1:19991"
+    runs: ghcr.io/mailcow/dovecot:2.3.21.1-5, fixed IP .250
+    src: [docker-compose.yml, data/conf/dovecot/dovecot.conf, data/conf/dovecot/auth/passwd-verify.lua]
+  - id: sshd
+    name: sshd
+    sub: the host's own door
+    owner: host
+    column: doors
+    order: 3.5
+    pills: [":22"]
+    what: The host's OpenSSH. Not configured by mailcow, but every install, update and backup goes through it. netfilter's bans cover mail and web logins, not ssh.
+    src: [update.sh, generate_config.sh]
+  - id: netfilter
+    name: netfilter
+    sub: fail2ban-like bans
+    owner: mc
+    column: doors
+    order: 4
+    what: Bans IPs after failed logins. Listens on redis for failed-login events (`F2B_CHANNEL`) and writes iptables/nftables rules on the host. Runs privileged in the host's network namespace.
+    runs: "ghcr.io/mailcow/netfilter:1.67, privileged, network_mode: host"
+    src: [docker-compose.yml, data/Dockerfiles/netfilter/main.py]
+
+  # ---- mail filtering
+  - id: rspamd
+    name: rspamd
+    sub: spam, DKIM, rate limits
+    owner: mc
+    column: mail
+    order: 1
+    lines: ["milter :9900", "web UI :11334"]
+    what: Scores every message postfix hands over, signs outgoing mail with DKIM, applies rate limits and greylisting. Asks clamd and olefy about attachments, keeps statistics in redis and reports quarantine and rate-limit hits to nginx :9081.
+    code: data/conf/rspamd
+    ports: 9900 (milter), 11334 (UI, through nginx /rspamd)
+    runs: ghcr.io/mailcow/rspamd:4.2.3-2
+    src: [docker-compose.yml, data/conf/rspamd/local.d/metadata_exporter.conf, data/conf/rspamd/local.d/antivirus.conf]
+  - id: clamd
+    name: clamd
+    sub: ClamAV virus scan
+    owner: mc
+    column: mail
+    order: 2
+    status: optional
+    what: Virus scanner for rspamd. Off with `SKIP_CLAMD=y`. Needs about 1 GB RAM for its signatures.
+    ports: 3310 inside
+    runs: ghcr.io/mailcow/clamd:1.4.7-1
+    src: [docker-compose.yml, data/conf/rspamd/local.d/antivirus.conf, data/Dockerfiles/clamd/clamd.sh]
+  - id: olefy
+    name: olefy
+    sub: Office macro check
+    owner: mc
+    column: mail
+    order: 3
+    status: optional
+    what: Checks Office attachments for VBA macros with oletools, for rspamd. Off with `SKIP_OLEFY=y`.
+    ports: 10055 inside
+    runs: ghcr.io/mailcow/olefy:1.16
+    src: [docker-compose.yml, data/Dockerfiles/rspamd/docker-entrypoint.sh, data/Dockerfiles/olefy/olefy.py]
+  - id: tlspol
+    name: postfix-tlspol
+    sub: MTA-STS / DANE policy
+    owner: mc
+    column: mail
+    order: 4
+    what: Tells postfix which TLS policy to use for each destination (MTA-STS, DANE) and reports TLS-RPT.
+    ports: 8642 inside (socketmap)
+    runs: ghcr.io/mailcow/postfix-tlspol:1.14.5
+    src: [docker-compose.yml, data/conf/postfix/main.cf]
+  - id: unbound
+    name: unbound
+    sub: recursive DNS for the stack
+    owner: mc
+    column: mail
+    order: 5
+    what: The DNS resolver of 11 containers (their `dns:` points at 172.22.1.254). Validates DNSSEC, which DANE needs. Several services wait for it to be healthy.
+    runs: ghcr.io/mailcow/unbound:1.26.2-1, fixed IP .254
+    src: [docker-compose.yml, data/conf/unbound/unbound.conf]
+
+  # ---- apps
+  - id: phpfpm
+    name: php-fpm
+    sub: mailcow UI and API
+    owner: mc
+    column: apps
+    order: 1
+    lines: ["FastCGI :9001 / :9002", "mailcowauth.php"]
+    what: The mailcow web UI and REST API (`/api/v1`, `API_KEY`, `API_ALLOW_FROM`). Also answers dovecot's password checks (mailcowauth.php) and publishes failed logins for netfilter. Controls containers through dockerapi. Hourly jobs (identity sync, group grants, imapsync OAuth refresh) are run by ofelia.
+    code: data/web
+    runs: ghcr.io/mailcow/phpfpm:8.2.36-1
+    src: [docker-compose.yml, data/web/inc/functions.docker.inc.php, data/conf/dovecot/auth/mailcowauth.php]
+  - id: sogo
+    name: SOGo
+    sub: webmail, CalDAV, CardDAV, EAS
+    owner: mc
+    column: apps
+    order: 2
+    status: optional
+    what: Webmail, calendars, contacts and ActiveSync. Reads mail over IMAP from dovecot, sends through postfix's internal port 588. Off with `SKIP_SOGO=y`.
+    ports: 20000 inside (through nginx /SOGo)
+    runs: ghcr.io/mailcow/sogo:5.12.13-1, fixed IP .248
+    src: [docker-compose.yml, data/Dockerfiles/sogo/bootstrap-sogo.sh, data/conf/sogo/sogo.conf]
+  - id: acme
+    name: acme
+    sub: certificates
+    owner: mc
+    column: apps
+    order: 3
+    what: Gets and renews the certificate from Let's Encrypt, writes it to `data/assets/ssl`, then asks dockerapi to reload nginx, dovecot and postfix. Off with `SKIP_LETS_ENCRYPT=y` (then the self-signed one stays).
+    runs: ghcr.io/mailcow/acme:1.99
+    src: [docker-compose.yml, data/Dockerfiles/acme/acme.sh, data/Dockerfiles/acme/reload-configurations.sh]
+  - id: watchdog
+    name: watchdog
+    sub: health checks, restarts
+    owner: mc
+    column: apps
+    order: 4
+    what: Checks every service with thresholds (`*_THRESHOLD`), restarts the broken one through dockerapi, notifies by mail or webhook. Optional external check by checks.mailcow.email.
+    runs: ghcr.io/mailcow/watchdog:2.13
+    src: [docker-compose.yml, data/Dockerfiles/watchdog/watchdog.sh]
+  - id: ofelia
+    name: ofelia
+    sub: cron for containers
+    owner: oss
+    column: apps
+    order: 5
+    what: Runs the scheduled jobs defined as `ofelia.job-exec.*` labels inside php-fpm, SOGo and dovecot (imapsync, quarantine mails, maildir GC, SOGo backup, FTS). Talks to the Docker socket directly.
+    runs: "mcuadros/ofelia:latest"
+    src: [docker-compose.yml]
+
+  # ---- data and docker
+  - id: mysql
+    name: MariaDB
+    sub: domains, mailboxes, settings
+    owner: oss
+    column: data
+    order: 1
+    what: The configuration database. postfix, dovecot, SOGo and acme reach it through the shared socket volume `mysql-socket-vol-1`; php-fpm too. Published on 127.0.0.1:13306.
+    ports: "SQL_PORT 127.0.0.1:13306"
+    runs: mariadb:10.11, volume mysql-vol-1
+    src: [docker-compose.yml]
+  - id: redis
+    name: redis
+    sub: cache, stats, bans, sessions
+    owner: oss
+    column: data
+    order: 2
+    what: rspamd statistics and rate limits, php-fpm sessions and settings, netfilter's ban list and `F2B_CHANNEL`, dockerapi's container stats. Password `REDISPASS`. Published on 127.0.0.1:7654.
+    ports: "REDIS_PORT 127.0.0.1:7654"
+    runs: redis:7.4.12-alpine, fixed IP .249, volume redis-vol-1
+    src: [docker-compose.yml, data/Dockerfiles/netfilter/main.py]
+  - id: memcached
+    name: memcached
+    owner: oss
+    column: data
+    order: 3
+    what: SOGo's cache.
+    runs: "memcached:alpine"
+    src: [docker-compose.yml, data/conf/sogo/sogo.conf]
+  - id: vmail
+    name: Mail storage
+    sub: vmail, index, crypt volumes
+    owner: mc
+    column: data
+    order: 4
+    what: "`vmail-vol-1` (the mailboxes), `vmail-index-vol-1`, `crypt-vol-1` (mail_crypt keys, also mounted in postfix). The data to back up first, with `helper-scripts/backup_and_restore.sh`."
+    src: [docker-compose.yml, helper-scripts/backup_and_restore.sh]
+  - id: certs
+    name: Certificates
+    sub: data/assets/ssl
+    owner: mc
+    column: data
+    order: 5
+    what: A host folder bind-mounted into acme (writes) and nginx, postfix, dovecot, watchdog (read-only).
+    src: [docker-compose.yml]
+  - id: dockerapi
+    name: dockerapi
+    sub: small API over the Docker socket
+    owner: mc
+    column: data
+    order: 6
+    what: A FastAPI service on https://dockerapi:443 with the Docker socket mounted. php-fpm, acme and watchdog use it to list, restart and exec into containers. It is also the monitoring source of the UI's System page; it reads each container's CPU, memory and network from Docker's stats API and the host's CPU and memory (psutil) and caches them in redis. The socket is mounted `:ro`, which does not limit what the API can do.
+    runs: ghcr.io/mailcow/dockerapi:2.16
+    src: [docker-compose.yml, data/Dockerfiles/dockerapi/main.py]
+  - id: docker
+    name: Docker engine
+    sub: /var/run/docker.sock
+    owner: host
+    column: data
+    order: 7
+    what: "The host's Docker and its firewall. Runs and restarts every container (`restart: always`), gives the stats the UI shows, and holds the firewall rules netfilter writes. Whoever talks to the socket is root on the host."
+    src: [docker-compose.yml]
+
+links:
+  # ---- from outside
+  - { id: mta-postfix, from: mta, to: postfix, how: "SMTP :25", what: Incoming mail, auth: none (rspamd and postfix rules decide), when: always, public: true, src: [docker-compose.yml] }
+  - { id: postfix-mta, from: postfix, to: mta, how: "SMTP :25", what: "Outgoing mail, DKIM-signed by rspamd", auth: "DKIM, SPF, DMARC; TLS per postfix-tlspol", when: on send, src: [data/conf/postfix/main.cf] }
+  - { id: mta-guest, from: mta, to: guest, how: "their mailbox", what: "The guest's own server delivers the invitation; their calendar app shows Accept / Decline", auth: "-", when: on invitation, src: [data/conf/sogo/sogo.conf] }
+  - { id: guest-mta, from: guest, to: mta, how: "iMIP reply mail", what: "Accept or Decline goes back as a mail with a REPLY calendar part", auth: "-", when: on answer, src: [data/conf/sogo/sogo.conf] }
+  - { id: clients-postfix, from: clients, to: postfix, how: "SMTP :465 / :587", what: Mail apps send mail, auth: mailbox password or app password (checked by dovecot), when: on send, public: true, src: [docker-compose.yml, data/conf/postfix/main.cf] }
+  - { id: clients-dovecot, from: clients, to: dovecot, how: "IMAP :143/:993, POP3 :110/:995, Sieve :4190", what: "Read mail, manage filters", auth: mailbox password or app password, when: always, public: true, src: [docker-compose.yml] }
+  - { id: browser-nginx, from: browser, to: nginx, how: "HTTPS :443", what: "UI, API, SOGo, rspamd UI, autodiscover, MTA-STS", auth: "per app (UI login, API key, SOGo session)", when: always, public: true, src: [docker-compose.yml, data/conf/nginx/templates/sites-default.conf.j2] }
+  - { id: le-nginx, from: le, to: nginx, how: "HTTP :80 /.well-known/acme-challenge", what: Checks the HTTP-01 challenge, auth: challenge token, when: issue and renewal, public: true, src: [data/conf/nginx/templates/sites-default.conf.j2] }
+  - { id: admin-sshd, from: admin, to: sshd, how: "SSH :22", what: "Log in to install, update, back up", auth: host login (not set by mailcow), when: operations, public: true, src: [update.sh, generate_config.sh] }
+  - { id: sshd-docker, from: sshd, to: docker, how: "shell: docker compose, update.sh", what: "Pull, recreate, restart containers; backup_and_restore.sh", auth: root or docker group, when: operations, src: [update.sh, helper-scripts/backup_and_restore.sh] }
+  - { id: admin-zone, from: admin, to: zone, how: "by hand at the DNS provider", what: "Creates the records the DNS check page proposes", auth: DNS provider login, when: per new domain, public: true, src: [data/web/inc/ajax/dns_diagnostics.php] }
+  - { id: mta-zone, from: mta, to: zone, how: "DNS", what: "Finds the MX; checks SPF, DKIM, DMARC, MTA-STS, TLSA before trusting mail", auth: "-", when: every message, src: [data/web/inc/ajax/dns_diagnostics.php] }
+
+  # ---- mail path
+  - { id: postfix-rspamd, from: postfix, to: rspamd, how: "milter :9900", what: "Every message in and out: score, reject, greylist, DKIM-sign", auth: none (internal network), when: every message, src: [data/conf/postfix/main.cf] }
+  - { id: postfix-dovecot-lmtp, from: postfix, to: dovecot, how: "LMTP :24", what: Delivers local mail into the mailbox, auth: none (internal network), when: every local message, src: [data/conf/postfix/main.cf] }
+  - { id: postfix-dovecot-sasl, from: postfix, to: dovecot, how: "SASL :10001", what: Checks submission passwords, auth: none (internal network), when: on submission, src: [data/conf/postfix/main.cf] }
+  - { id: postfix-tlspol, from: postfix, to: tlspol, how: "socketmap :8642", what: "TLS policy per destination (MTA-STS, DANE)", auth: none, when: on send, src: [data/conf/postfix/main.cf] }
+  - { id: postfix-mysql, from: postfix, to: mysql, how: "unix socket (shared volume)", what: "Domains, mailboxes, aliases, sender rights, TLS overrides", auth: DBUSER / DBPASS, when: every message, kind: files, src: [data/conf/postfix/main.cf, docker-compose.yml] }
+  - { id: postfix-unbound, from: postfix, to: unbound, how: "DNS :53", what: "MX, DANE (TLSA), RBL lookups", auth: none, when: every message, src: [docker-compose.yml] }
+  - { id: rspamd-clamd, from: rspamd, to: clamd, how: "clamd :3310", what: Virus scan of attachments, auth: none, when: every message with attachments, status: optional, src: [data/conf/rspamd/local.d/antivirus.conf] }
+  - { id: rspamd-olefy, from: rspamd, to: olefy, how: "TCP :10055", what: Office macro check, auth: none, when: every Office attachment, status: optional, src: [data/Dockerfiles/rspamd/docker-entrypoint.sh] }
+  - { id: rspamd-redis, from: rspamd, to: redis, how: "redis :6379", what: "Bayes statistics, rate limits, greylisting, history", auth: REDISPASS, when: every message, src: [docker-compose.yml] }
+  - { id: rspamd-nginx, from: rspamd, to: nginx, how: "HTTP :9081 pipe.php", what: Quarantine and rate-limit events to the mailcow side, auth: none (internal port), when: on quarantine or rate limit, src: [data/conf/rspamd/local.d/metadata_exporter.conf] }
+  - { id: rspamd-unbound, from: rspamd, to: unbound, how: "DNS :53", what: "RBL, SPF, DKIM, DMARC lookups", auth: none, when: every message, src: [docker-compose.yml] }
+  - { id: unbound-dns, from: unbound, to: dns, how: "DNS :53 (recursive)", what: Resolves from the root with DNSSEC, auth: DNSSEC validation, when: on lookup, src: [data/conf/unbound/unbound.conf] }
+  - { id: dovecot-vmail, from: dovecot, to: vmail, how: files, what: "Mailboxes, indexes, mail_crypt keys", auth: "-", when: always, kind: files, src: [docker-compose.yml] }
+  - { id: dovecot-mysql, from: dovecot, to: mysql, how: "unix socket (shared volume)", what: "Users, quotas, ACLs", auth: DBUSER / DBPASS, when: always, kind: files, src: [docker-compose.yml] }
+  - { id: dovecot-redis, from: dovecot, to: redis, how: "redis :6379", what: Settings and imapsync state, auth: REDISPASS, when: always, src: [docker-compose.yml] }
+  - { id: dovecot-nginx, from: dovecot, to: nginx, how: "HTTPS :9082", what: Verifies every login (passwd-verify.lua → mailcowauth.php), auth: none (internal port), when: every login, src: [data/conf/dovecot/auth/passwd-verify.lua, data/conf/nginx/templates/sites-default.conf.j2] }
+
+  # ---- web
+  - { id: nginx-phpfpm, from: nginx, to: phpfpm, how: "FastCGI :9001 / :9002", what: "UI, API and the auth check behind :9082", auth: "-", when: always, src: [data/conf/nginx/templates/sites-default.conf.j2] }
+  - { id: nginx-sogo, from: nginx, to: sogo, how: "HTTP :20000", what: "/SOGo, CalDAV, CardDAV, ActiveSync", auth: SOGo session (SSO from the UI possible), when: always, status: optional, src: [data/conf/nginx/templates/sites-default.conf.j2] }
+  - { id: nginx-rspamd, from: nginx, to: rspamd, how: "HTTP :11334", what: The rspamd web UI under /rspamd, auth: rspamd UI password set in the mailcow UI, when: on use, src: [data/conf/nginx/templates/sites-default.conf.j2] }
+  - { id: certs-nginx, from: certs, to: nginx, how: "bind mount (ro)", what: TLS certificate and key, auth: "-", when: at start and reload, kind: files, src: [docker-compose.yml] }
+  - { id: certs-postfix, from: certs, to: postfix, how: "bind mount (ro)", what: TLS for SMTP, auth: "-", when: at start and reload, kind: files, src: [docker-compose.yml] }
+  - { id: certs-dovecot, from: certs, to: dovecot, how: "bind mount (ro)", what: TLS for IMAP and POP3, auth: "-", when: at start and reload, kind: files, src: [docker-compose.yml] }
+  - { id: phpfpm-mysql, from: phpfpm, to: mysql, how: "MySQL", what: Everything the UI and API manage, auth: DBUSER / DBPASS, when: always, src: [docker-compose.yml] }
+  - { id: phpfpm-redis, from: phpfpm, to: redis, how: "redis :6379", what: "Sessions, settings, DKIM keys (DKIM_PUB_KEYS), failed logins published on F2B_CHANNEL", auth: REDISPASS, when: always, src: [data/conf/dovecot/auth/mailcowauth.php, data/web/inc/functions.dkim.inc.php] }
+  - { id: phpfpm-unbound, from: phpfpm, to: unbound, how: "DNS :53", what: "DNS check page: looks up each domain's A, MX, SPF, DKIM, DMARC, SRV, TLSA and shows what is missing or wrong, next to the record to create", auth: none, when: when the page is opened, src: [data/web/inc/ajax/dns_diagnostics.php, docker-compose.yml] }
+  - { id: phpfpm-dockerapi, from: phpfpm, to: dockerapi, how: "HTTPS :443", what: "Container list, stats, restart, exec from the UI", auth: none (internal network; mailcow certs trusted), when: on admin action, src: [data/web/inc/functions.docker.inc.php] }
+  - { id: sogo-dovecot, from: sogo, to: dovecot, how: "IMAP :143, Sieve :4190 (STARTTLS)", what: Reads mail and edits filters for the webmail user, auth: user credentials (proxy auth), when: while using SOGo, status: optional, src: [data/Dockerfiles/sogo/bootstrap-sogo.sh] }
+  - { id: sogo-postfix, from: sogo, to: postfix, how: "SMTP :588 (internal)", what: Sends mail written in the webmail, auth: user credentials, when: on send, status: optional, src: [data/Dockerfiles/sogo/bootstrap-sogo.sh, data/conf/postfix/master.cf] }
+  - { id: sogo-mysql, from: sogo, to: mysql, how: "unix socket (shared volume)", what: "Users, profiles, calendars, contacts", auth: DBUSER / DBPASS, when: always, kind: files, status: optional, src: [data/Dockerfiles/sogo/bootstrap-sogo.sh] }
+  - { id: sogo-memcached, from: sogo, to: memcached, how: "memcached :11211", what: Session and cache data, auth: none, when: always, status: optional, src: [data/conf/sogo/sogo.conf] }
+
+  # ---- certificates, health, jobs
+  - { id: acme-le, from: acme, to: le, how: "ACME (HTTPS)", what: Orders and renews the certificate, auth: ACME account (ACME_ACCOUNT_EMAIL), when: start and before expiry, src: [data/Dockerfiles/acme/acme.sh] }
+  - { id: acme-certs, from: acme, to: certs, how: files, what: Writes cert.pem and key.pem; writes challenge files for nginx, auth: "-", when: issue and renewal, kind: files, src: [docker-compose.yml] }
+  - { id: acme-dockerapi, from: acme, to: dockerapi, how: "HTTPS :443 exec", what: "Reloads nginx, dovecot and postfix with the new certificate", auth: none (internal network), when: after a new certificate, src: [data/Dockerfiles/acme/reload-configurations.sh] }
+  - { id: watchdog-dockerapi, from: watchdog, to: dockerapi, how: "HTTPS :443", what: Finds containers and restarts the unhealthy one, auth: none (internal network), when: when a threshold is hit, src: [data/Dockerfiles/watchdog/watchdog.sh] }
+  - { id: watchdog-postfix, from: watchdog, to: postfix, how: "SMTP :589, :8642", what: "Health check: test mail on the internal port 589, certificate expiry, postfix-tlspol", auth: none, when: every few seconds, src: [data/Dockerfiles/watchdog/watchdog.sh] }
+  - { id: watchdog-dovecot, from: watchdog, to: dovecot, how: "IMAP :143/:993, LMTP :24, :10001, :4190", what: "Health check of every dovecot service and the certificate", auth: none, when: every few seconds, src: [data/Dockerfiles/watchdog/watchdog.sh] }
+  - { id: watchdog-nginx, from: watchdog, to: nginx, how: "HTTP :8081", what: "Health check; also checks php-fpm :9001/:9002, SOGo :20000, redis, MariaDB, unbound, clamd, rspamd", auth: none, when: every few seconds, src: [data/Dockerfiles/watchdog/watchdog.sh] }
+  - { id: watchdog-registries, from: watchdog, to: registries, how: "HTTPS checks.mailcow.email", what: External check of the host's mail ports, auth: GUID, when: only with WATCHDOG_EXTERNAL_CHECKS, status: optional, src: [data/Dockerfiles/watchdog/watchdog.sh] }
+  - { id: ofelia-docker, from: ofelia, to: docker, how: "unix socket", what: "Runs the job-exec commands inside php-fpm, SOGo and dovecot", auth: socket = root on the host, when: on schedule (every minute to daily), kind: files, src: [docker-compose.yml] }
+  - { id: dockerapi-docker, from: dockerapi, to: docker, how: "unix socket", what: "Every container request from php-fpm, acme and watchdog; per-container stats (CPU, memory, network) for the System page", auth: socket = root on the host, when: on request, kind: files, src: [docker-compose.yml] }
+  - { id: dockerapi-redis, from: dockerapi, to: redis, how: "redis :6379", what: "Caches container and host stats for the UI; listens for commands on pub/sub", auth: REDISPASS, when: on request, src: [data/Dockerfiles/dockerapi/main.py] }
+  - { id: netfilter-redis, from: netfilter, to: redis, how: "redis :6379 (pub/sub)", what: "Listens on F2B_CHANNEL, stores bans and the whitelist", auth: REDISPASS, when: always, src: [data/Dockerfiles/netfilter/main.py] }
+  - { id: netfilter-docker, from: netfilter, to: docker, how: "iptables / nftables", what: Writes ban rules into the host firewall, auth: privileged container, when: on ban, src: [docker-compose.yml, data/Dockerfiles/netfilter/main.py] }
+  - { id: docker-registries, from: docker, to: registries, how: "HTTPS pulls", what: Images on install and update.sh, auth: public, when: install and update, src: [update.sh, docker-compose.yml] }
+
+flows:
+  - id: mailin
+    name: Mail comes in
+    steps:
+      - [mta-postfix, "Another server connects to port 25 on postfix."]
+      - [postfix-mysql, "postfix checks that the recipient's domain and mailbox exist, in MariaDB."]
+      - [postfix-unbound, "It looks up the sender's DNS and blocklists through unbound…"]
+      - [unbound-dns, "…which asks the internet itself, recursively."]
+      - [postfix-rspamd, "postfix hands the message to rspamd as a milter."]
+      - [rspamd-clamd, "rspamd has clamd scan attachments for viruses…"]
+      - [rspamd-olefy, "…and olefy check Office files for macros."]
+      - [rspamd-redis, "It scores the message with its statistics in redis."]
+      - [rspamd-nginx, "A quarantined message is reported to the mailcow side through nginx :9081."]
+      - [postfix-dovecot-lmtp, "Accepted mail goes to dovecot over LMTP…"]
+      - [dovecot-vmail, "…which writes it into the mailbox volume."]
+  - id: mailout
+    name: A mail app sends
+    steps:
+      - [clients-postfix, "The mail app connects to 587 or 465 and logs in."]
+      - [postfix-dovecot-sasl, "postfix asks dovecot whether the password is right…"]
+      - [dovecot-nginx, "…and dovecot asks nginx's internal :9082 endpoint…"]
+      - [nginx-phpfpm, "…which runs mailcowauth.php in php-fpm."]
+      - [phpfpm-mysql, "php-fpm checks the password in MariaDB."]
+      - [postfix-rspamd, "rspamd checks rate limits and signs the message with DKIM."]
+      - [postfix-tlspol, "postfix asks postfix-tlspol which TLS policy the destination wants."]
+      - [postfix-mta, "The message goes out on port 25."]
+  - id: webmail
+    name: Someone uses webmail
+    steps:
+      - [browser-nginx, "The browser opens https://MAILCOW_HOSTNAME/SOGo."]
+      - [nginx-sogo, "nginx proxies it to SOGo."]
+      - [sogo-mysql, "SOGo loads the user's profile, calendars and contacts."]
+      - [sogo-memcached, "It caches the session in memcached."]
+      - [sogo-dovecot, "It reads the mailbox from dovecot over IMAP."]
+      - [sogo-postfix, "A written mail is sent through postfix's internal port 588."]
+  - id: invite
+    name: Invite an external guest
+    steps:
+      - [browser-nginx, "You open SOGo at https://MAILCOW_HOSTNAME/SOGo and create an event with an outside address as attendee."]
+      - [nginx-sogo, "nginx passes it to SOGo."]
+      - [sogo-mysql, "SOGo stores the event in MariaDB, with the guest as attendee, status 'needs action'."]
+      - [sogo-postfix, "Because `SOGoAppointmentSendEMailNotifications = YES`, SOGo mails the invitation through postfix's internal port 588."]
+      - [postfix-rspamd, "rspamd checks it and signs it with DKIM."]
+      - [postfix-mta, "postfix sends it out on port 25…"]
+      - [mta-guest, "…to the guest's server; their calendar app shows Accept / Decline."]
+      - [guest-mta, "The guest accepts: their app sends a reply mail."]
+      - [mta-postfix, "It comes back in on port 25."]
+      - [postfix-rspamd, "rspamd checks it like any incoming mail."]
+      - [postfix-dovecot-lmtp, "postfix delivers it to your mailbox."]
+      - [sogo-dovecot, "You open the reply in SOGo webmail; SOGo reads it over IMAP…"]
+      - [sogo-mysql, "…and sets the guest to 'accepted' on the event. Your SOGo calendar, and any CalDAV app, now shows it."]
+  - id: ban
+    name: A brute-force attempt is banned
+    steps:
+      - [clients-dovecot, "Someone tries passwords on IMAP."]
+      - [dovecot-nginx, "dovecot asks nginx :9082 for every attempt…"]
+      - [nginx-phpfpm, "…mailcowauth.php says no…"]
+      - [phpfpm-redis, "…and publishes the failed login on redis's F2B_CHANNEL."]
+      - [netfilter-redis, "netfilter counts the failures per IP."]
+      - [netfilter-docker, "Past the limit it writes a ban rule into the host's firewall."]
+  - id: cert
+    name: Certificate renewal
+    steps:
+      - [acme-le, "acme orders a certificate from Let's Encrypt."]
+      - [acme-certs, "It writes the challenge file into the web root."]
+      - [le-nginx, "Let's Encrypt fetches it from nginx on port 80."]
+      - [acme-certs, "acme writes the new certificate into data/assets/ssl."]
+      - [acme-dockerapi, "It asks dockerapi to reload nginx, dovecot and postfix…"]
+      - [dockerapi-docker, "…which does it through the Docker socket."]
+  - id: dnssetup
+    name: A new domain's DNS
+    steps:
+      - [browser-nginx, "The admin adds a domain in the mailcow UI and opens its DNS check page."]
+      - [nginx-phpfpm, "php-fpm builds the records mailcow expects: MX, SPF, DKIM from DKIM_PUB_KEYS, DMARC, SRV, TLSA."]
+      - [phpfpm-redis, "The DKIM public key comes from redis."]
+      - [phpfpm-unbound, "It looks up what the domain has today…"]
+      - [unbound-dns, "…from the public DNS, and marks each record OK or missing."]
+      - [admin-zone, "The admin creates the missing records at the DNS provider, by hand."]
+      - [mta-zone, "From then on, other servers find the MX and can verify SPF, DKIM and DMARC."]
+  - id: monitor
+    name: Monitoring the containers
+    steps:
+      - [watchdog-postfix, "The watchdog tests postfix with a mail on port 589…"]
+      - [watchdog-dovecot, "…every dovecot service…"]
+      - [watchdog-nginx, "…and nginx, php-fpm, SOGo and the data services."]
+      - [watchdog-dockerapi, "Past a threshold it restarts the container through dockerapi."]
+      - [dockerapi-docker, "dockerapi does it, and reads stats, through the Docker socket."]
+      - [dockerapi-redis, "Stats are cached in redis."]
+      - [browser-nginx, "The admin opens the System page in the UI…"]
+      - [nginx-phpfpm, "…php-fpm…"]
+      - [phpfpm-dockerapi, "…asks dockerapi for the container list and the stats."]
+  - id: update
+    name: An update
+    steps:
+      - [admin-sshd, "The admin logs in over ssh…"]
+      - [sshd-docker, "…and runs update.sh, which recreates the containers."]
+      - [docker-registries, "New images are pulled."]
+      - [watchdog-dockerapi, "After the restart, the watchdog checks every service and restarts the ones that fail."]
+
+bringup:
+  - name: Config
+    text: "`generate_config.sh` writes `mailcow.conf`: hostname, timezone, random DB and redis passwords, which parts to skip."
+  - name: Network and DNS
+    items: ["`mailcow-network` 172.22.1.0/24 (+ IPv6)", "unbound starts first; clamd, postfix, postfix-tlspol and acme wait until it is **healthy**", "netfilter (host network)"]
+  - name: Data
+    items: ["MariaDB after unbound and netfilter", "redis after netfilter", "memcached, olefy, dockerapi: no dependencies"]
+  - name: Mail
+    items: ["dovecot after MariaDB, netfilter, redis", "postfix-tlspol after unbound healthy", "postfix after MariaDB started, unbound healthy, postfix-tlspol", "rspamd after dovecot and clamd"]
+  - name: Web
+    items: ["php-fpm after redis", "SOGo: no dependencies", "nginx after redis, php-fpm, SOGo, rspamd"]
+  - name: Certificates
+    text: acme after nginx started and unbound healthy; it needs nginx to answer the challenge, and reloads nginx, dovecot and postfix through dockerapi.
+  - name: Watching
+    items: ["watchdog after postfix, dovecot, MariaDB, acme, redis", "ofelia after SOGo and dovecot; picks up the job labels"]
+
+warnings:
+  - title: started is not ready
+    text: "`depends_on` mostly waits only for a container to start, not for it to be ready (only unbound has a health condition). rspamd and nginx can start before dovecot or php-fpm answer; they retry, and the watchdog restarts what stays broken."
+
+status:
+  running:
+    - "Always: unbound, MariaDB, redis, memcached, postfix, postfix-tlspol, dovecot, rspamd, php-fpm, nginx, acme, netfilter, watchdog, dockerapi, ofelia."
+    - "Optional, on by default: clamd (`SKIP_CLAMD`), olefy (`SKIP_OLEFY`), SOGo (`SKIP_SOGO`), full-text search (`SKIP_FTS`), Let's Encrypt (`SKIP_LETS_ENCRYPT`)."
+  gaps:
+    - { label: Docker socket in two containers, text: "dockerapi and ofelia mount `/var/run/docker.sock`. `:ro` on a socket does not limit the API: either can control every container on the host." }
+    - { label: Privileged, text: "netfilter runs privileged in the host's network namespace to write firewall rules." }
+    - { label: Floating tags, text: "`mcuadros/ofelia:latest` and `memcached:alpine` are not pinned; every other image has a version." }
+    - { label: Internal ports without auth, text: "nginx :9081 and :9082, dockerapi :443, the rspamd milter and dovecot LMTP/SASL trust anyone on `mailcow-network`. Keep other containers off it." }
+    - { label: No mail proxy in nginx, text: "nginx handles only web traffic (80/443). postfix (25, 465, 587) and dovecot (143, 993, 110, 995, 4190) publish their ports straight on the host, each with its own TLS from `data/assets/ssl`. A proxy in front (e.g. HAProxy with `NGINX_USE_PROXY_PROTOCOL`) is your own addition." }
+    - { label: ssh not covered, text: "netfilter bans failed mail and web logins, not ssh. Hardening ssh is up to the host." }
+    - { label: DNS by hand, text: "mailcow proposes and checks the DNS records but does not write them; DKIM keys rotate only when an admin creates new ones." }
+    - { label: "Unchecked: invitation replies", text: "That SOGo updates the attendee's status when the reply is opened in SOGo webmail is SOGo's own behaviour, not set in mailcow's config. Replies read only in another mail app may not update the event." }
+    - { label: Backups, text: "Not automatic. `helper-scripts/backup_and_restore.sh` backs up vmail, crypt, MariaDB, redis, rspamd, postfix on demand." }
+    - { label: Unchecked, text: "How the API key is limited beyond `API_ALLOW_FROM`; read from the code, not tested here." }
+
+admin:
+  - { way: "mailcow UI `/admin`, domain admin and user UI", from: "port 443", protected: "Admin login with optional TOTP / WebAuthn; `ALLOW_ADMIN_EMAIL_LOGIN`", public: true }
+  - { way: "REST API `/api/v1`", from: "port 443", protected: "`API_KEY` / `API_KEY_READ_ONLY`, limited to `API_ALLOW_FROM`", public: true }
+  - { way: "rspamd web UI `/rspamd`", from: "port 443", protected: "rspamd UI password set in the mailcow UI", public: true }
+  - { way: "SOGo admin", from: "port 443", protected: "mailcow admin via SSO", public: true }
+  - { way: doveadm HTTP API, from: "127.0.0.1:19991 on the host", protected: "`DOVECOT_MASTER_PASS` / doveadm password" }
+  - { way: MariaDB, from: "127.0.0.1:13306 on the host", protected: "`DBROOT`, `DBPASS`" }
+  - { way: redis, from: "127.0.0.1:7654 on the host", protected: "`REDISPASS`" }
+  - { way: "ssh to the host (docker, update.sh, backups)", from: "port 22", protected: "host's ssh settings, not mailcow; not covered by netfilter", public: true }
+
+sources:
+  - "`docker-compose.yml` (services, ports, volumes, `depends_on`, `dns:`, ofelia labels)"
+  - "`generate_config.sh`, `update.sh`, `helper-scripts/backup_and_restore.sh`"
+  - "`data/conf/postfix/main.cf`, `master.cf`"
+  - "`data/conf/dovecot/dovecot.conf`, `auth/passwd-verify.lua`, `auth/mailcowauth.php`"
+  - "`data/conf/rspamd/local.d/antivirus.conf`, `metadata_exporter.conf`; `data/Dockerfiles/rspamd/docker-entrypoint.sh`"
+  - "`data/conf/nginx/templates/sites-default.conf.j2`, `nginx.conf.j2`"
+  - "`data/Dockerfiles/sogo/bootstrap-sogo.sh`, `data/conf/sogo/sogo.conf` (`SOGoAppointmentSendEMailNotifications`)"
+  - "`data/Dockerfiles/acme/*`, `watchdog/watchdog.sh`, `netfilter/main.py`, `dockerapi/main.py`, `clamd/clamd.sh`"
+  - "`data/web/inc/functions.docker.inc.php`, `functions.dkim.inc.php`, `ajax/dns_diagnostics.php`"

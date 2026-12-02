@@ -1,0 +1,420 @@
+# SAD example: the kubelet on one Kubernetes node. Spec: SPEC.md
+# Repo: github.com/kubernetes/kubernetes (sparse: cmd/kubelet, pkg/kubelet, pkg/volume/csi,
+# staging/src/k8s.io/kubelet, staging/src/k8s.io/cri-api)
+# Build: python3 tool/sad.py build examples/kubelet/kubelet.sad.yaml --repos ../kubernetes
+
+meta:
+  title: kubelet architecture
+  summary: How the kubelet runs one Kubernetes node with its defaults, every part it talks to, who needs what from whom, and in which order it comes up.
+  date: 2026-12-02
+  commits: { kubernetes: 4738781 }
+  start: kubelet
+  footer: Made from the kubernetes repository (the kubelet and its APIs only), tracked files only, defaults as in the code. A real cluster changes many of them.
+  facts:
+    - "**1 node**, 1 kubelet"
+    - "**1 door** from the network: :10250 (HTTPS)"
+    - "**1 runtime** over CRI (containerd by default)"
+    - "**4 plugin kinds**: CSI, DRA, device, credential provider"
+
+text:
+  via: through the API server
+  map_lead: Columns go from the cluster on the left to the node's own operating system on the right. The colour says whose a part is. Click a part to see what it needs and who needs it, or pick a flow to follow one task step by step. Grey lines are off by default.
+  bringup: Bringing a node up
+  order_lead: "The kubelet starts from its flags and config file, gets a client certificate, registers its Node, then starts its managers, plugin watcher and pod workers."
+  running: Always on
+  gaps: Worth knowing
+  status_lead: What every kubelet runs with the defaults, what the defaults leave open, and every way into the node's admin side.
+
+owners:
+  k8s: { name: "kubelet (Kubernetes)", color: "#1d4e5f" }
+  rt: { name: "container runtime", color: "#3a6ea5" }
+  plug: { name: "plugins (vendors, drivers)", color: "#6b4f9c" }
+  host: { name: "the node's OS", color: "#8a6326" }
+  out: { name: "the cluster, outside the node", color: "#5f6f75", dashed: true }
+
+columns:
+  - { id: out, name: Cluster and outside }
+  - { id: doors, name: Doors in }
+  - { id: core, name: kubelet }
+  - { id: plugins, name: Plugins on sockets }
+  - { id: runtime, name: Runtime and pods }
+  - { id: host, name: The node }
+
+parts:
+  # ---- cluster and outside
+  - id: apiserver
+    name: API server
+    sub: the control plane
+    owner: out
+    column: out
+    order: 1
+    what: The one place the kubelet reads its pods, secrets and config maps from, and writes the Node, its Lease, pod status and events to. Also checks who may call the kubelet (webhook authentication and authorization).
+    src: [cmd/kubelet/app/server.go, pkg/kubelet/config/apiserver.go, pkg/kubelet/kubelet_node_status.go]
+  - id: clients
+    name: Clients
+    sub: kubectl, monitoring
+    owner: out
+    column: out
+    order: 2
+    what: "Call the kubelet's HTTPS port: `kubectl exec`, `logs`, `port-forward` (through the API server), metrics and stats (metrics-server, monitoring)."
+    src: [pkg/kubelet/server/server.go]
+  - id: registry
+    name: Image registries
+    sub: Docker Hub, ghcr.io, private
+    owner: out
+    column: out
+    order: 3
+    what: Hold the container images. The runtime pulls them; the kubelet only says which and with which credentials.
+    src: [pkg/kubelet/images/image_manager.go]
+
+  # ---- doors
+  - id: https
+    name: kubelet API
+    sub: "0.0.0.0:10250, HTTPS"
+    owner: k8s
+    column: doors
+    order: 1
+    pills: [":10250"]
+    lines: ["/pods /stats /metrics", "/exec /attach /portForward", "/containerLogs /logs", "/checkpoint /debug/pprof"]
+    what: The kubelet's server. Every request is authenticated (client certificate or a token the API server checks) and authorized by the API server. Anonymous requests are off by default.
+    src: [pkg/kubelet/server/server.go, pkg/kubelet/server/auth.go, pkg/kubelet/apis/config/v1beta1/defaults.go, staging/src/k8s.io/kubelet/config/v1beta1/types.go:195]
+  - id: healthz
+    name: healthz
+    sub: "127.0.0.1:10248"
+    owner: k8s
+    column: doors
+    order: 2
+    what: Plain HTTP health check, on the loopback address only.
+    src: [pkg/kubelet/apis/config/v1beta1/defaults.go]
+  - id: readonly
+    name: Read-only port
+    sub: ":10255, off by default"
+    owner: k8s
+    column: doors
+    order: 3
+    status: "off"
+    what: An old unauthenticated port for pods and stats. Off unless `readOnlyPort` is set.
+    src: [staging/src/k8s.io/kubelet/config/v1beta1/types.go:204]
+
+  # ---- kubelet
+  - id: kubelet
+    name: kubelet
+    sub: sync loop, pod workers
+    owner: k8s
+    column: core
+    order: 1
+    lines: ["one worker per pod", "admits, starts, stops pods", "reports status"]
+    what: The node agent. Merges pods from the API server, the static-pod folder and a URL, admits them, and keeps each pod's containers, volumes and status in line with its spec.
+    src: [pkg/kubelet/kubelet.go, pkg/kubelet/pod_workers.go, pkg/kubelet/config/file.go]
+  - id: nodestatus
+    name: Node status and Lease
+    sub: every 10 s, lease 40 s
+    owner: k8s
+    column: core
+    order: 2
+    what: "Registers the Node, renews its Lease (the heartbeat) and reports status: every 10 s checked, written at least every 5 min or on change."
+    src: [pkg/kubelet/kubelet_node_status.go, pkg/kubelet/kubelet.go, pkg/kubelet/apis/config/v1beta1/defaults.go]
+  - id: certs
+    name: Certificate manager
+    sub: bootstrap, rotation
+    owner: k8s
+    column: core
+    order: 3
+    what: Uses the bootstrap kubeconfig to ask for a client certificate (a CSR), stores it in the cert dir and rotates it before it expires. Can also bootstrap the serving certificate.
+    src: [pkg/kubelet/certificate/bootstrap/bootstrap.go, pkg/kubelet/certificate/kubelet.go, cmd/kubelet/app/options/options.go]
+  - id: pleg
+    name: PLEG
+    sub: pod lifecycle events
+    owner: k8s
+    column: core
+    order: 4
+    what: Notices what changed in the runtime (a container started, died) by listing it regularly, or from the runtime's event stream (evented PLEG), and wakes the pod's worker.
+    src: [pkg/kubelet/pleg/generic.go, pkg/kubelet/pleg/evented.go]
+  - id: prober
+    name: Probes
+    sub: liveness, readiness, startup
+    owner: k8s
+    column: core
+    order: 5
+    what: Runs each container's probes (HTTP, TCP, gRPC, exec) and restarts or marks it not ready.
+    src: [pkg/kubelet/prober/prober.go]
+  - id: eviction
+    name: Eviction manager
+    sub: memory, disk, PIDs
+    owner: k8s
+    column: core
+    order: 6
+    what: Watches the node's memory, disk and PIDs and evicts pods under pressure; image garbage collection starts at 85 % disk.
+    src: [pkg/kubelet/eviction/eviction_manager.go, pkg/kubelet/apis/config/v1beta1/defaults.go]
+  - id: volumes
+    name: Volume manager
+    sub: attach, mount, unmount
+    owner: k8s
+    column: core
+    order: 7
+    what: Mounts each pod's volumes before its containers start (secrets, config maps, emptyDir, CSI) and unmounts them after.
+    src: [pkg/kubelet/volumemanager, pkg/kubelet/kubelet_volumes.go]
+  - id: cadvisor
+    name: cAdvisor
+    sub: built in
+    owner: k8s
+    column: core
+    order: 8
+    what: Built-in resource stats per container and for the node, for eviction, `/stats` and `/metrics/cadvisor`.
+    src: [pkg/kubelet/cadvisor/cadvisor_linux.go]
+  - id: pluginwatcher
+    name: Plugin manager
+    sub: watches plugins_registry
+    owner: k8s
+    column: core
+    order: 9
+    what: "Watches `/var/lib/kubelet/plugins_registry/` for sockets of CSI and DRA drivers and registers them; device plugins register on `kubelet.sock` instead."
+    src: [pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go, pkg/kubelet/kubeletconfig/defaults.go, pkg/kubelet/kubelet_getters.go]
+  - id: podresources
+    name: Pod resources API
+    sub: gRPC socket
+    owner: k8s
+    column: core
+    order: 10
+    what: "Tells node agents which devices, CPUs and memory each pod got, on `/var/lib/kubelet/pod-resources/kubelet.sock`."
+    src: [pkg/kubelet/apis/podresources/server_v1.go, pkg/kubelet/kubeletconfig/defaults.go]
+
+  # ---- plugins
+  - id: csi
+    name: CSI node plugin
+    sub: a storage driver
+    owner: plug
+    column: plugins
+    order: 1
+    what: Stages and publishes volumes on this node (NodeStageVolume, NodePublishVolume) over gRPC on its own socket.
+    src: [pkg/volume/csi/csi_client.go]
+  - id: dra
+    name: DRA driver
+    sub: dynamic resource allocation
+    owner: plug
+    column: plugins
+    order: 2
+    what: Prepares the devices a pod's ResourceClaims got (GPUs, NICs) before its containers start, over gRPC.
+    src: [pkg/kubelet/cm/dra/plugin/dra_plugin.go]
+  - id: deviceplugin
+    name: Device plugin
+    sub: GPUs, FPGAs
+    owner: plug
+    column: plugins
+    order: 3
+    what: "Registers on `/var/lib/kubelet/device-plugins/kubelet.sock`, lists its devices, and allocates them to containers."
+    src: [pkg/kubelet/cm/devicemanager/manager.go, staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/constants.go]
+  - id: credprovider
+    name: Credential provider
+    sub: exec plugin
+    owner: plug
+    column: plugins
+    order: 4
+    status: optional
+    what: A binary the kubelet runs to get registry credentials (e.g. for a cloud registry). Only with `--image-credential-provider-config`.
+    src: [cmd/kubelet/app/options/options.go]
+  - id: nodeagent
+    name: Node agents
+    sub: monitoring, exporters
+    owner: plug
+    column: plugins
+    order: 5
+    what: Read the pod resources API to map devices to pods.
+    src: [pkg/kubelet/apis/podresources/server_v1.go]
+
+  # ---- runtime
+  - id: runtime
+    name: Container runtime
+    sub: containerd or CRI-O
+    owner: rt
+    column: runtime
+    order: 1
+    lines: ["RuntimeService", "ImageService"]
+    what: "Runs pod sandboxes and containers and pulls images, behind the CRI gRPC API on `unix:///run/containerd/containerd.sock` by default. Sets up pod networking itself (with CNI), not the kubelet."
+    src: [staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto, pkg/kubelet/apis/config/v1beta1/defaults.go, pkg/kubelet/kuberuntime/kuberuntime_manager.go]
+  - id: pods
+    name: Pods
+    sub: sandboxes and containers
+    owner: rt
+    column: runtime
+    order: 2
+    what: What runs. Each pod a sandbox with its own network namespace, its containers in cgroups the kubelet chose.
+    src: [staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto]
+
+  # ---- node
+  - id: rootdir
+    name: /var/lib/kubelet
+    sub: the root dir
+    owner: host
+    column: host
+    order: 1
+    what: "Pod volumes and their mounts, plugin sockets, checkpoints, the pod resources socket, certificates (`pki/`)."
+    src: [cmd/kubelet/app/options/options.go, pkg/kubelet/kubelet_getters.go]
+  - id: manifests
+    name: Static pod folder
+    sub: staticPodPath
+    owner: host
+    column: host
+    order: 2
+    what: "Pod files the kubelet runs without the API server (`staticPodPath`), e.g. the control plane itself on a kubeadm node."
+    src: [pkg/kubelet/config/file.go, staging/src/k8s.io/kubelet/config/v1beta1/types.go]
+  - id: cgroups
+    name: cgroups
+    sub: "driver cgroupfs"
+    owner: host
+    column: host
+    order: 3
+    what: The kernel's resource limits. The container manager sets up node, QoS and pod cgroups; the runtime puts containers into them.
+    src: [pkg/kubelet/cm/container_manager_linux.go, pkg/kubelet/cm/cgroup_manager_linux.go, staging/src/k8s.io/kubelet/config/v1beta1/types.go]
+  - id: podlogs
+    name: /var/log/pods
+    sub: container logs
+    owner: host
+    column: host
+    order: 4
+    what: The runtime writes each container's output here; the kubelet reads and rotates it for `kubectl logs`.
+    src: [staging/src/k8s.io/kubelet/config/v1beta1/types.go:161, pkg/kubelet/logs]
+  - id: logind
+    name: systemd-logind
+    sub: D-Bus
+    owner: host
+    column: host
+    order: 5
+    status: optional
+    what: Tells the kubelet the node is shutting down (an inhibitor lock), so it can stop pods gracefully. Only with `shutdownGracePeriod`.
+    src: [pkg/kubelet/nodeshutdown/nodeshutdown_manager_linux.go]
+
+links:
+  # ---- with the API server
+  - { id: kubelet-apiserver, from: kubelet, to: apiserver, how: "HTTPS :6443 (watch)", what: "Watches the pods bound to this node, reads their secrets and config maps, writes pod status and events", auth: "client certificate (system:node:<name>)", when: always, src: [pkg/kubelet/config/apiserver.go, cmd/kubelet/app/server.go] }
+  - { id: nodestatus-apiserver, from: nodestatus, to: apiserver, how: "HTTPS :6443", what: "Registers the Node; renews its Lease; writes node status", auth: client certificate, when: "lease renewed every ~10 s, status every 10 s to 5 min", src: [pkg/kubelet/kubelet_node_status.go, pkg/kubelet/kubelet.go] }
+  - { id: certs-apiserver, from: certs, to: apiserver, how: "HTTPS :6443 (CSR API)", what: "Asks for its client certificate with the bootstrap token, then rotates it", auth: "bootstrap token, then the current certificate", when: "first start, before expiry", src: [pkg/kubelet/certificate/bootstrap/bootstrap.go, pkg/kubelet/certificate/kubelet.go] }
+  - { id: https-apiserver, from: https, to: apiserver, how: "HTTPS :6443", what: "TokenReview and SubjectAccessReview: who calls, may they", auth: client certificate, when: "every request (cached 2 min / 5 min)", src: [pkg/kubelet/server/auth.go, cmd/kubelet/app/auth.go, pkg/kubelet/apis/config/v1beta1/defaults.go] }
+
+  # ---- doors
+  - { id: clients-https, from: clients, to: https, how: "HTTPS :10250", what: "exec, attach, port-forward, logs (kubectl through the API server); metrics and stats", auth: "client certificate or bearer token", when: on request, public: true, src: [pkg/kubelet/server/server.go] }
+  - { id: apiserver-https, from: apiserver, to: https, how: "HTTPS :10250", what: "Proxies kubectl exec, logs and port-forward to the kubelet", auth: "the API server's kubelet client certificate", when: on request, src: [pkg/kubelet/server/server.go] }
+  - { id: https-kubelet, from: https, to: kubelet, how: in process, what: "Pods, logs, exec streams, stats, checkpoints", auth: "-", when: on request, src: [pkg/kubelet/server/server.go] }
+  - { id: healthz-kubelet, from: healthz, to: kubelet, how: in process, what: Health of the sync loop, auth: none, when: on request, src: [pkg/kubelet/apis/config/v1beta1/defaults.go] }
+  - { id: readonly-kubelet, from: readonly, to: kubelet, how: "HTTP :10255", what: "Pods and stats without authentication", auth: none, when: only when readOnlyPort is set, status: "off", src: [staging/src/k8s.io/kubelet/config/v1beta1/types.go:204] }
+
+  # ---- inside the kubelet
+  - { id: kubelet-manifests, from: kubelet, to: manifests, how: files, what: "Reads static pods and mirrors them to the API server", auth: "-", when: "every 20 s and on change", kind: files, src: [pkg/kubelet/config/file.go] }
+  - { id: pleg-runtime, from: pleg, to: runtime, how: "CRI gRPC (ListPodSandbox, events)", what: "What changed in the runtime", auth: socket permissions, when: "every second (generic) or streamed (evented)", src: [pkg/kubelet/pleg/generic.go, pkg/kubelet/pleg/evented.go] }
+  - { id: pleg-kubelet, from: pleg, to: kubelet, how: in process, what: Wakes the pod's worker, auth: "-", when: on change, src: [pkg/kubelet/pleg/generic.go, pkg/kubelet/kubelet.go] }
+  - { id: prober-pods, from: prober, to: pods, how: "HTTP, TCP, gRPC, exec", what: "Liveness, readiness and startup probes", auth: "-", when: "every periodSeconds", src: [pkg/kubelet/prober/prober.go] }
+  - { id: eviction-cadvisor, from: eviction, to: cadvisor, how: in process, what: "Memory, disk and PID figures", auth: "-", when: every 10 s, src: [pkg/kubelet/eviction/eviction_manager.go] }
+  - { id: eviction-kubelet, from: eviction, to: kubelet, how: in process, what: Evicts pods under pressure, auth: "-", when: under pressure, src: [pkg/kubelet/eviction/eviction_manager.go] }
+  - { id: cadvisor-cgroups, from: cadvisor, to: cgroups, how: files, what: "Reads usage per container and for the node", auth: root, when: always, kind: files, src: [pkg/kubelet/cadvisor/cadvisor_linux.go] }
+
+  # ---- runtime
+  - { id: kubelet-runtime, from: kubelet, to: runtime, how: "CRI gRPC, unix socket", what: "RunPodSandbox, CreateContainer, StartContainer, StopPodSandbox, exec and logs streams", auth: socket permissions (root), when: always, src: [pkg/kubelet/kuberuntime/kuberuntime_manager.go, staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto] }
+  - { id: kubelet-runtime-image, from: kubelet, to: runtime, how: "CRI gRPC ImageService", what: "PullImage with the pod's credentials; image garbage collection", auth: socket permissions, when: "pod start, disk above 85 %", src: [pkg/kubelet/images/image_manager.go, staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto] }
+  - { id: runtime-registry, from: runtime, to: registry, how: "HTTPS (OCI distribution)", what: Pulls the images, auth: "pull secrets or provider credentials", when: on pull, src: [pkg/kubelet/images/image_manager.go] }
+  - { id: runtime-pods, from: runtime, to: pods, how: "creates, starts", what: "Sandboxes, network namespaces (CNI), containers", auth: "-", when: pod start, kind: files, src: [staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto] }
+  - { id: runtime-podlogs, from: runtime, to: podlogs, how: files, what: "Writes each container's output", auth: root, when: always, kind: files, src: [staging/src/k8s.io/kubelet/config/v1beta1/types.go:161] }
+  - { id: kubelet-podlogs, from: kubelet, to: podlogs, how: files, what: "Reads logs for kubectl logs; rotates them", auth: root, when: "on request, every 10 s", kind: files, src: [pkg/kubelet/logs] }
+  - { id: kubelet-cgroups, from: kubelet, to: cgroups, how: files, what: "Node, QoS and pod cgroups; CPU and memory managers", auth: root, when: "start, each pod", kind: files, src: [pkg/kubelet/cm/container_manager_linux.go, pkg/kubelet/cm/cgroup_manager_linux.go] }
+  - { id: kubelet-credprovider, from: kubelet, to: credprovider, how: "exec (stdin/stdout JSON)", what: Registry credentials for an image, auth: "-", when: "before a pull, cached", status: optional, src: [cmd/kubelet/app/options/options.go] }
+
+  # ---- volumes and plugins
+  - { id: volumes-rootdir, from: volumes, to: rootdir, how: files, what: "Mounts pod volumes under pods/<uid>/volumes", auth: root, when: "pod start and stop", kind: files, src: [pkg/kubelet/kubelet_volumes.go, pkg/kubelet/kubelet_getters.go] }
+  - { id: volumes-apiserver, from: volumes, to: apiserver, how: "HTTPS :6443", what: "Secrets, config maps, projected service account tokens for volumes", auth: "client certificate (only what the node authorizer allows)", when: pod start and refresh, src: [pkg/kubelet/kubelet_volumes.go, pkg/kubelet/token] }
+  - { id: volumes-csi, from: volumes, to: csi, how: "CSI gRPC, unix socket", what: "NodeStageVolume, NodePublishVolume, unpublish", auth: socket permissions, when: "pod start and stop", src: [pkg/volume/csi/csi_client.go] }
+  - { id: pluginwatcher-rootdir, from: pluginwatcher, to: rootdir, how: "files (inotify)", what: "Finds new sockets in plugins_registry/", auth: root, when: always, kind: files, src: [pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go] }
+  - { id: pluginwatcher-csi, from: pluginwatcher, to: csi, how: "gRPC GetInfo", what: "Registers the CSI driver: its name and socket", auth: socket permissions, when: when its socket appears, src: [pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go] }
+  - { id: pluginwatcher-dra, from: pluginwatcher, to: dra, how: "gRPC GetInfo", what: "Registers the DRA driver", auth: socket permissions, when: when its socket appears, src: [pkg/kubelet/pluginmanager/pluginwatcher/plugin_watcher.go, pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go] }
+  - { id: kubelet-dra, from: kubelet, to: dra, how: "DRA gRPC", what: "NodePrepareResources before a pod starts, unprepare after", auth: socket permissions, when: pod start and stop, src: [pkg/kubelet/cm/dra/plugin/dra_plugin.go] }
+  - { id: deviceplugin-kubelet, from: deviceplugin, to: kubelet, how: "gRPC Register on kubelet.sock", what: "Registers the plugin and its resource name", auth: socket permissions, when: plugin start, src: [pkg/kubelet/cm/devicemanager/manager.go, staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/constants.go] }
+  - { id: kubelet-deviceplugin, from: kubelet, to: deviceplugin, how: "gRPC ListAndWatch, Allocate", what: "Its devices and their health; allocation for a container", auth: socket permissions, when: "always; container start", src: [pkg/kubelet/cm/devicemanager/manager.go] }
+  - { id: nodeagent-podresources, from: nodeagent, to: podresources, how: "gRPC, unix socket", what: "List and GetAllocatableResources: which pod got which device, CPU, memory", auth: socket permissions, when: on request, src: [pkg/kubelet/apis/podresources/server_v1.go] }
+  - { id: podresources-kubelet, from: podresources, to: kubelet, how: in process, what: "The device, CPU and memory managers' state", auth: "-", when: on request, src: [pkg/kubelet/apis/podresources/server_v1.go] }
+  - { id: logind-kubelet, from: logind, to: kubelet, how: "D-Bus signal", what: "The node shuts down: stop pods within shutdownGracePeriod", auth: system bus, when: at shutdown, status: optional, src: [pkg/kubelet/nodeshutdown/nodeshutdown_manager_linux.go] }
+
+flows:
+  - id: podstart
+    name: A pod starts
+    steps:
+      - [kubelet-apiserver, "The scheduler bound a pod to this node; the kubelet's watch on the API server sees it."]
+      - [kubelet-cgroups, "The kubelet admits it and makes its pod cgroup."]
+      - [volumes-apiserver, "The volume manager fetches its secrets, config maps and service account token…"]
+      - [volumes-csi, "…and asks the CSI driver to stage and publish its persistent volume."]
+      - [volumes-rootdir, "Everything is mounted under /var/lib/kubelet/pods/<uid>/volumes."]
+      - [kubelet-runtime, "The kubelet asks the runtime for a pod sandbox (the runtime sets up the network with CNI)."]
+      - [kubelet-runtime-image, "It asks the runtime to pull the image…"]
+      - [runtime-registry, "…which pulls it from the registry."]
+      - [runtime-pods, "The runtime creates and starts the containers."]
+      - [pleg-runtime, "PLEG sees them running…"]
+      - [prober-pods, "…the probes start, and once readiness passes…"]
+      - [kubelet-apiserver, "…the kubelet writes the pod's status Ready."]
+  - id: heartbeat
+    name: Node heartbeat
+    steps:
+      - [eviction-cadvisor, "The eviction manager reads memory and disk from cAdvisor."]
+      - [cadvisor-cgroups, "cAdvisor reads them from the cgroups."]
+      - [nodestatus-apiserver, "The kubelet renews the node's Lease about every 10 s, and writes node status when it changed (at least every 5 min). Without a renewed Lease for 40 s the node counts as not ready."]
+  - id: exec
+    name: kubectl exec
+    steps:
+      - [apiserver-https, "kubectl asks the API server, which calls the kubelet on port 10250."]
+      - [https-apiserver, "The kubelet asks the API server who that is and whether it may exec (cached)."]
+      - [https-kubelet, "Allowed: the request goes to the kubelet…"]
+      - [kubelet-runtime, "…which asks the runtime for an exec stream, and the bytes flow back the same way."]
+  - id: logs
+    name: kubectl logs
+    steps:
+      - [apiserver-https, "kubectl logs goes through the API server to the kubelet."]
+      - [https-apiserver, "The kubelet checks the caller with the API server."]
+      - [kubelet-podlogs, "It reads the container's log file in /var/log/pods…"]
+      - [runtime-podlogs, "…which the runtime writes."]
+  - id: device
+    name: A GPU for a pod
+    steps:
+      - [deviceplugin-kubelet, "The GPU vendor's device plugin registers on kubelet.sock."]
+      - [kubelet-deviceplugin, "The kubelet lists its GPUs and reports them as node capacity."]
+      - [nodestatus-apiserver, "The node's status shows e.g. nvidia.com/gpu: 4."]
+      - [kubelet-deviceplugin, "A pod asks for one: Allocate gives the device files and env for the container."]
+      - [nodeagent-podresources, "A monitoring agent asks the pod resources API which pod has which GPU."]
+  - id: bootstrap
+    name: A new node joins
+    steps:
+      - [certs-apiserver, "With the bootstrap token the kubelet sends a CSR and gets its client certificate."]
+      - [nodestatus-apiserver, "It registers its Node and starts the Lease."]
+      - [kubelet-manifests, "It runs the static pods from its manifest folder (on a kubeadm control-plane node: the control plane itself)."]
+      - [pluginwatcher-rootdir, "The plugin manager watches plugins_registry/ for drivers."]
+      - [kubelet-apiserver, "It watches the pods bound to it."]
+
+bringup:
+  - { name: Config, text: "Flags and the config file (`KubeletConfiguration`); the defaults in this map come from `pkg/kubelet/apis/config/v1beta1/defaults.go`." }
+  - { name: Credentials, text: "Without a kubeconfig: the bootstrap kubeconfig, a CSR, the client certificate in the cert dir. Before anything talks to the API server." }
+  - { name: Runtime, text: "Connects to the CRI socket (`unix:///run/containerd/containerd.sock`); the kubelet fails without it." }
+  - { name: Container manager, text: "Node and QoS cgroups, CPU, memory, device and DRA managers, before any pod." }
+  - { name: Node, text: "Registers its Node, starts the Lease, then status updates." }
+  - { name: Server, text: "Opens 10250 (HTTPS) and 10248 (healthz on loopback)." }
+  - { name: Plugins and pods, items: ["The plugin watcher on plugins_registry/", "Device plugins on kubelet.sock", "Static pods from the manifest folder", "Pods from the API server"] }
+
+warnings:
+  - { title: Static pods before the API server, text: "On a kubeadm control-plane node the kubelet starts the API server itself from the static-pod folder: until it answers, the kubelet retries registering the node and the watches." }
+
+status:
+  running: ["The kubelet API on 10250 with webhook authentication and authorization, healthz on loopback", "Client certificate rotation, the node Lease, PLEG, probes, eviction, cAdvisor", "The plugin watcher, the device plugin socket, the pod resources API"]
+  gaps:
+    - { label: Unchecked, text: "Pod networking (CNI) is the runtime's job, configured outside this repository; the kubelet only asks for a sandbox." }
+    - { label: Unchecked, text: "The runtime's own settings (containerd's config, its socket's permissions, registry mirrors) live outside this repository." }
+    - { label: Privileged, text: "The kubelet runs as root and talks to the runtime socket, which is root on the node. Anyone with exec on 10250 runs commands in any pod on the node: guard who gets `nodes/proxy`." }
+    - { label: Not wired, text: "The serving certificate is self-signed unless `serverTLSBootstrap` is set; clients that verify it need it." }
+    - { label: Floating tags, text: "Images without a digest are pulled again only by policy (`IfNotPresent` for tagged images, `Always` for `:latest`)." }
+
+admin:
+  - { way: kubelet API (exec, logs, debug handlers), from: "port 10250", protected: "client certificate or token, checked by the API server; enableDebuggingHandlers on by default", public: true }
+  - { way: Read-only port, from: "port 10255", protected: "nothing: off by default (readOnlyPort 0)" }
+  - { way: healthz, from: "127.0.0.1:10248", protected: "loopback only" }
+  - { way: Runtime socket, from: "the node", protected: "root" }
+  - { way: Static pod folder, from: "the node", protected: "root: whoever writes here runs pods" }
+
+sources:
+  - "`cmd/kubelet/app/` (flags, server start, auth)"
+  - "`pkg/kubelet/` (sync loop, node status, PLEG, prober, eviction, volume, plugin and device managers, server, pod resources)"
+  - "`pkg/kubelet/apis/config/v1beta1/defaults.go`, `staging/src/k8s.io/kubelet/config/v1beta1/types.go` (defaults)"
+  - "`staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto` (CRI)"
+  - "`pkg/volume/csi/csi_client.go`"

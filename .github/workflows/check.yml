@@ -1,0 +1,21 @@
+name: sad
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyyaml
+      - name: Build every system
+        run: |
+          cp tool/starter.sad.yaml /tmp/starter.sad.yaml && python3 tool/sad.py build /tmp/starter.sad.yaml
+          for f in $(git ls-files '*.sad.yaml' | grep -v '^tool/'); do python3 tool/sad.py build "$f"; done
+      - name: Built pages are up to date
+        run: git diff --exit-code -- '*.sad.html'
+  reuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fsfe/reuse-action@v5
